@@ -75,24 +75,36 @@ class _MainShellScreenState extends State<MainShellScreen> {
       floatingActionButton: _currentIndex == 0
           ? Tooltip(
               message: 'Create a new travel note',
-              child: FloatingActionButton.extended(
-                key: const Key('add_note_fab'),
-                heroTag: 'new_note_fab',
-                backgroundColor: AppColors.sunsetCoral,
-                foregroundColor: Colors.white,
-                elevation: 2,
-                highlightElevation: 4,
-                shape: RoundedRectangleBorder(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(18),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: AppColors.sunsetCoral.withValues(alpha: 0.36),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
                 ),
-                onPressed: _openNewNote,
-                icon: const Icon(Icons.edit_note_rounded, size: 22),
-                label: const Text(
-                  'New Note',
-                  style: TextStyle(
-                    fontFamily: 'Ubuntu',
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
+                child: FloatingActionButton.extended(
+                  key: const Key('add_note_fab'),
+                  heroTag: 'new_note_fab',
+                  backgroundColor: AppColors.sunsetCoral,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  highlightElevation: 2,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  onPressed: _openNewNote,
+                  icon: const Icon(Icons.edit_note_rounded, size: 22),
+                  label: const Text(
+                    'New Note',
+                    style: TextStyle(
+                      fontFamily: 'Ubuntu',
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),

@@ -19,6 +19,10 @@ val allowDebugReleaseSigning =
     (project.findProperty("allowDebugReleaseSigning")?.toString()?.toBoolean() == true) ||
         (System.getenv("ALLOW_DEBUG_RELEASE_SIGNING")?.toBoolean() == true)
 
+val isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+
 android {
     namespace = "com.travelgo.travel_go"
     compileSdk = 36
@@ -71,9 +75,10 @@ android {
             signingConfig = when {
                 hasReleaseKeystore -> signingConfigs.getByName("release")
                 allowDebugReleaseSigning -> signingConfigs.getByName("debug")
-                else -> throw GradleException(
+                isReleaseTaskRequested -> throw GradleException(
                     "Release signing requires android/key.properties. For CI smoke builds, set ALLOW_DEBUG_RELEASE_SIGNING=true.",
                 )
+                else -> null
             }
         }
     }

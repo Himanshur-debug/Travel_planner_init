@@ -47,13 +47,14 @@ class AuthRateLimiter {
         final lockedStr = map['lockedUntil'] as String?;
         final lockedUntil =
             lockedStr == null ? null : DateTime.tryParse(lockedStr)?.toUtc();
-        // Keep active lockouts or recent failure counts.
+        // Preserve active lockouts and retain failure count after cooldown so
+        // exponential backoff continues escalating until a successful login.
         if (lockedUntil != null && lockedUntil.isAfter(now)) {
           _records[entry.key] = _AttemptRecord(
             failures: failures,
             lockedUntil: lockedUntil,
           );
-        } else if (failures > 0 && lockedUntil == null) {
+        } else if (failures > 0) {
           _records[entry.key] = _AttemptRecord(failures: failures);
         }
       }
