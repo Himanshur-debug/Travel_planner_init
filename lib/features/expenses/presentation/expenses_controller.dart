@@ -1,0 +1,215 @@
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/providers/app_providers.dart';
+import '../../../core/security/input_validator.dart';
+import '../../../core/security/secure_id_generator.dart';
+import '../../../core/security/secure_vault_storage.dart';
+import '../domain/travel_expense.dart';
+
+class ExpensesState {
+  const ExpensesState({
+    this.expenses = const <TravelExpense>[],
+    this.budgetLimit = 45000,
+    this.isLoaded = false,
+  });
+
+  final List<TravelExpense> expenses;
+  final double budgetLimit;
+  final bool isLoaded;
+
+  BudgetSummary get summary => BudgetSummary.compute(
+        expenses: expenses,
+        budgetLimit: budgetLimit,
+      );
+
+  ExpensesState copyWith({
+    List<TravelExpense>? expenses,
+    double? budgetLimit,
+    bool? isLoaded,
+  }) {
+    return ExpensesState(
+      expenses: expenses ?? this.expenses,
+      budgetLimit: budgetLimit ?? this.budgetLimit,
+      isLoaded: isLoaded ?? this.isLoaded,
+    );
+  }
+}
+
+class ExpensesController extends StateNotifier<ExpensesState> {
+  ExpensesController(
+    this._vault, {
+    List<TravelExpense>? seedExpenses,
+    double? seedBudget,
+  }) : super(
+          ExpensesState(
+            expenses: seedExpenses ?? const <TravelExpense>[],
+            budgetLimit: seedBudget ?? 45000,
+          ),
+        ) {
+    if (seedExpenses == null) {
+      Future<void>.microtask(load);
+    } else {
+      state = state.copyWith(isLoaded: true);
+    }
+  }
+
+  static const String _expensesKey = 'travelgo_v2_expenses';
+  static const String _budgetKey = 'travelgo_v2_budget_limit';
+
+  final SecureKeyValueStore _vault;
+
+  Future<void> load() async {
+    final rawExpenses = await _vault.read(_expensesKey);
+    final rawBudget = await _vault.read(_budgetKey);
+    final parsedBudget = double.tryParse(rawBudget ?? '') ?? 45000;
+
+    if (rawExpenses == null || rawExpenses.isEmpty) {
+      final starter = defaultStarterExpenses();
+      state = state.copyWith(
+        expenses: starter,
+        budgetLimit: parsedBudget,
+        isLoaded: true,
+      );
+      await _persist(starter, parsedBudget);
+      return;
+    }
+
+    try {
+      final decoded = jsonDecode(rawExpenses) as List<dynamic>;
+      final loaded = decoded
+          .map((e) => TravelExpense.fromJson(
+              Map<String, dynamic>.from(e as Map<dynamic, dynamic>)))
+          .toList()
+        ..sort((a, b) => b.date.compareTo(a.date));
+      state = state.copyWith(
+        expenses: loaded,
+        budgetLimit: parsedBudget,
+        isLoaded: true,
+      );
+    } on FormatException {
+      final starter = defaultStarterExpenses();
+      state = state.copyWith(
+        expenses: starter,
+        budgetLimit: parsedBudget,
+        isLoaded: true,
+      );
+    }
+  }
+
+  Future<TravelExpense> addExpense({
+    required String title,
+    required ExpenseCategory category,
+    required double amount,
+    required String city,
+    String remarks = '',
+  }) async {
+    final expense = TravelExpense(
+      id: SecureIdGenerator.v4(),
+      title: InputSanitizer.sanitizeSingleLine(title, maxLength: 100),
+      category: category,
+      amount: amount,
+      city: InputSanitizer.sanitizeSingleLine(city, maxLength: 60),
+      date: DateTime.now(),
+      remarks: InputSanitizer.sanitizeSingleLine(remarks, maxLength: 200),
+    );
+    final updated = <TravelExpense>[expense, ...state.expenses];
+    state = state.copyWith(expenses: updated);
+    await _persist(updated, state.budgetLimit);
+    return expense;
+  }
+
+  Future<TravelExpense?> deleteExpense(String id) async {
+    final idx = state.expenses.indexWhere((e) => e.id == id);
+    if (idx < 0) return null;
+    final removed = state.expenses[idx];
+    final updated = List<TravelExpense>.from(state.expenses)..removeAt(idx);
+    state = state.copyWith(expenses: updated);
+    await _persist(updated, state.budgetLimit);
+    return removed;
+  }
+
+  Future<void> restoreExpense(TravelExpense expense) async {
+    final updated = <TravelExpense>[expense, ...state.expenses]
+      ..sort((a, b) => b.date.compareTo(a.date));
+    state = state.copyWith(expenses: updated);
+    await _persist(updated, state.budgetLimit);
+  }
+
+  Future<void> updateBudgetLimit(double limit) async {
+    if (limit <= 0 || limit.isNaN || limit.isInfinite) return;
+    state = state.copyWith(budgetLimit: limit);
+    await _persist(state.expenses, limit);
+  }
+
+  Future<void> resetDemoExpenses() async {
+    final starter = defaultStarterExpenses();
+    state = state.copyWith(expenses: starter, budgetLimit: 45000);
+    await _persist(starter, 45000);
+  }
+
+  Future<void> _persist(List<TravelExpense> expenses, double budget) async {
+    await _vault.write(
+      _expensesKey,
+      jsonEncode(expenses.map((e) => e.toJson()).toList()),
+    );
+    await _vault.write(_budgetKey, budget.toString());
+  }
+
+  static List<TravelExpense> defaultStarterExpenses() {
+    final now = DateTime(2026, 12, 22, 11, 0);
+    return <TravelExpense>[
+      TravelExpense(
+        id: 'exp-1',
+        title: 'Boutique Ryokan Stay (2 Nights)',
+        category: ExpenseCategory.stay,
+        amount: 14800,
+        city: 'Kyoto',
+        date: now,
+        remarks: 'Includes breakfast & private onsen access',
+      ),
+      TravelExpense(
+        id: 'exp-2',
+        title: 'Shinkansen & Airport Express',
+        category: ExpenseCategory.transport,
+        amount: 8450,
+        city: 'Kyoto',
+        date: now.subtract(const Duration(hours: 5)),
+        remarks: 'Reserved round-trip rail pass',
+      ),
+      TravelExpense(
+        id: 'exp-3',
+        title: 'Gion Kaiseki & Matcha Tasting',
+        category: ExpenseCategory.food,
+        amount: 4650,
+        city: 'Kyoto',
+        date: now.subtract(const Duration(days: 1)),
+        remarks: 'Dinner for two + Nishiki market snacks',
+      ),
+      TravelExpense(
+        id: 'exp-4',
+        title: 'Temple Passes & River Cruise',
+        category: ExpenseCategory.activities,
+        amount: 2900,
+        city: 'Kyoto',
+        date: now.subtract(const Duration(days: 1, hours: 6)),
+        remarks: 'Kiyomizu-dera + Arashiyama boat',
+      ),
+      TravelExpense(
+        id: 'exp-5',
+        title: 'Handcrafted Ceramic Souvenirs',
+        category: ExpenseCategory.shopping,
+        amount: 2150,
+        city: 'Kyoto',
+        date: now.subtract(const Duration(days: 2)),
+        remarks: 'Matcha bowl set from Higashiyama',
+      ),
+    ];
+  }
+}
+
+final expensesControllerProvider =
+    StateNotifierProvider<ExpensesController, ExpensesState>((ref) {
+  return ExpensesController(ref.watch(secureVaultProvider));
+});
