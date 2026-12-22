@@ -1,5 +1,6 @@
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
@@ -13,6 +14,10 @@ val hasReleaseKeystore = keystorePropertiesFile.exists()
 if (hasReleaseKeystore) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
+
+val allowDebugReleaseSigning =
+    (project.findProperty("allowDebugReleaseSigning")?.toString()?.toBoolean() == true) ||
+        (System.getenv("ALLOW_DEBUG_RELEASE_SIGNING")?.toBoolean() == true)
 
 android {
     namespace = "com.travelgo.travel_go"
@@ -35,10 +40,22 @@ android {
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
-                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
-                storePassword = keystoreProperties.getProperty("storePassword")
+                val alias = requireNotNull(keystoreProperties.getProperty("keyAlias")) {
+                    "Missing keyAlias in android/key.properties"
+                }
+                val kPass = requireNotNull(keystoreProperties.getProperty("keyPassword")) {
+                    "Missing keyPassword in android/key.properties"
+                }
+                val sFile = requireNotNull(keystoreProperties.getProperty("storeFile")) {
+                    "Missing storeFile in android/key.properties"
+                }
+                val sPass = requireNotNull(keystoreProperties.getProperty("storePassword")) {
+                    "Missing storePassword in android/key.properties"
+                }
+                keyAlias = alias
+                keyPassword = kPass
+                storeFile = rootProject.file(sFile)
+                storePassword = sPass
             }
         }
     }
@@ -51,10 +68,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseKeystore -> signingConfigs.getByName("release")
+                allowDebugReleaseSigning -> signingConfigs.getByName("debug")
+                else -> throw GradleException(
+                    "Release signing requires android/key.properties. For CI smoke builds, set ALLOW_DEBUG_RELEASE_SIGNING=true.",
+                )
             }
         }
     }

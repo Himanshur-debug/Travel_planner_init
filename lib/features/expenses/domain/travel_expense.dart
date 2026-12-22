@@ -114,17 +114,24 @@ enum CurrencyOption {
   final String name;
 
   String format(double amount) {
-    final isWhole = amount == amount.truncateToDouble() || this == jpy;
-    final formattedNumber = isWhole
-        ? _groupThousands(amount.round().toString())
-        : '${_groupThousands(amount.truncate().toString())}.${(amount.abs() - amount.abs().truncate()).toStringAsFixed(2).substring(2)}';
-    final sign = amount < 0 ? '-' : '';
-    return '$sign$symbol${formattedNumber.replaceFirst('-', '')}';
+    if (!amount.isFinite) {
+      return '${symbol}0';
+    }
+    final negative = amount < 0;
+    final absAmount = amount.abs();
+    final decimals =
+        (this == jpy || (absAmount - absAmount.round()).abs() < 1e-9) ? 0 : 2;
+    final fixed = absAmount.toStringAsFixed(decimals);
+    final parts = fixed.split('.');
+    final groupedInt = _groupThousands(parts[0]);
+    final sign = negative ? '-' : '';
+    if (parts.length == 2 && parts[1] != '00') {
+      return '$sign$symbol$groupedInt.${parts[1]}';
+    }
+    return '$sign$symbol$groupedInt';
   }
 
-  static String _groupThousands(String intPart) {
-    final negative = intPart.startsWith('-');
-    final digits = negative ? intPart.substring(1) : intPart;
+  static String _groupThousands(String digits) {
     final buf = StringBuffer();
     for (var i = 0; i < digits.length; i++) {
       if (i > 0 && (digits.length - i) % 3 == 0) {
@@ -132,6 +139,6 @@ enum CurrencyOption {
       }
       buf.write(digits[i]);
     }
-    return negative ? '-$buf' : buf.toString();
+    return buf.toString();
   }
 }

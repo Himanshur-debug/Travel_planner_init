@@ -62,6 +62,7 @@ class SettingsController extends StateNotifier<SettingsState> {
         orElse: () => CurrencyOption.inr,
       );
 
+      if (!mounted) return;
       state = state.copyWith(
         themeMode: mode,
         currency: currency,

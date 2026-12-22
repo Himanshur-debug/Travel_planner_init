@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Abstraction over hardware-backed encrypted key-value storage.
@@ -10,13 +11,15 @@ abstract class SecureKeyValueStore {
 
 /// Production storage backed by Android Keystore / EncryptedSharedPreferences
 /// and iOS Keychain (`first_unlock_this_device`).
+///
+/// Deliberately omits `resetOnError: true` so transient Keystore errors never
+/// silently wipe all user accounts, notes, and expenses.
 class FlutterSecureKeyValueStore implements SecureKeyValueStore {
   FlutterSecureKeyValueStore({FlutterSecureStorage? storage})
       : _storage = storage ??
             const FlutterSecureStorage(
               aOptions: AndroidOptions(
                 encryptedSharedPreferences: true,
-                resetOnError: true,
               ),
               iOptions: IOSOptions(
                 accessibility: KeychainAccessibility.first_unlock_this_device,
@@ -26,14 +29,27 @@ class FlutterSecureKeyValueStore implements SecureKeyValueStore {
   final FlutterSecureStorage _storage;
 
   @override
-  Future<String?> read(String key) => _storage.read(key: key);
+  Future<String?> read(String key) async {
+    try {
+      return await _storage.read(key: key);
+    } on PlatformException {
+      return null;
+    }
+  }
 
   @override
-  Future<void> write(String key, String value) =>
-      _storage.write(key: key, value: value);
+  Future<void> write(String key, String value) async {
+    await _storage.write(key: key, value: value);
+  }
 
   @override
-  Future<void> delete(String key) => _storage.delete(key: key);
+  Future<void> delete(String key) async {
+    try {
+      await _storage.delete(key: key);
+    } on PlatformException {
+      // Key may already be absent or inaccessible during cleanup.
+    }
+  }
 
   @override
   Future<void> deleteAll() => _storage.deleteAll();

@@ -3,6 +3,7 @@ import 'package:travel_go/core/security/auth_rate_limiter.dart';
 import 'package:travel_go/core/security/input_validator.dart';
 import 'package:travel_go/core/security/privacy_screen_service.dart';
 import 'package:travel_go/core/security/secure_id_generator.dart';
+import 'package:travel_go/core/security/secure_vault_storage.dart';
 
 void main() {
   group('InputValidator & InputSanitizer', () {
@@ -26,7 +27,7 @@ void main() {
       expect(InputValidator.validateStrongPassword('Kyoto#2026Trip!'), isNull);
     });
 
-    test('validates phone numbers, amounts, and PINs', () {
+    test('validates phone numbers, amounts, expense descriptions, and PINs', () {
       expect(InputValidator.validatePhone('+91 98765 43210'), isNull);
       expect(InputValidator.validatePhone('123'), isNotNull);
 
@@ -34,12 +35,15 @@ void main() {
       expect(InputValidator.validateAmount('-25'), isNotNull);
       expect(InputValidator.validateAmount('0'), isNotNull);
 
+      expect(InputValidator.validateExpenseDescription('Airport Metro'), isNull);
+      expect(InputValidator.validateExpenseDescription(''), 'Expense description is required.');
+
       expect(InputValidator.validatePin('4829'), isNull);
       expect(InputValidator.validatePin('482910'), isNull);
       expect(InputValidator.validatePin('12ab'), isNotNull);
     });
 
-    test('sanitizes control characters and enforces safe URI schemes', () {
+    test('sanitizes control characters and enforces strict URI scheme & host allowlist', () {
       expect(
         InputSanitizer.sanitizeSingleLine('  Kyoto\x00\n  Trip\tGuide  '),
         'Kyoto Trip Guide',
@@ -53,10 +57,22 @@ void main() {
       expect(webUri.host, 'www.google.com');
       expect(SafeUriBuilder.isSafeLaunchUri(webUri), isTrue);
 
+      final appleUri = SafeUriBuilder.buildAppleMapsUri(query: 'Kyoto');
+      expect(SafeUriBuilder.isSafeLaunchUri(appleUri), isTrue);
+
       final geoUri = SafeUriBuilder.buildGeoMapsUri(query: 'Goa');
       expect(geoUri.scheme, 'geo');
       expect(SafeUriBuilder.isSafeLaunchUri(geoUri), isTrue);
 
+      // Untrusted HTTPS hosts, userInfo credentials, and disallowed schemes rejected
+      expect(
+        SafeUriBuilder.isSafeLaunchUri(Uri.parse('https://evil.example.com/maps')),
+        isFalse,
+      );
+      expect(
+        SafeUriBuilder.isSafeLaunchUri(Uri.parse('https://user:pass@www.google.com/maps')),
+        isFalse,
+      );
       expect(
         SafeUriBuilder.isSafeLaunchUri(Uri.parse('javascript:alert(1)')),
         isFalse,
@@ -83,37 +99,50 @@ void main() {
     });
   });
 
-  group('AuthRateLimiter brute-force protection', () {
-    test('locks out after max failed attempts with exponential backoff and resets on success', () {
-      var now = DateTime(2026, 12, 22, 12, 0, 0);
-      final limiter = AuthRateLimiter(
+  group('AuthRateLimiter brute-force protection & persistence', () {
+    test('locks out with exponential backoff and persists across restarts', () async {
+      final vault = InMemorySecureKeyValueStore();
+      var now = DateTime.utc(2026, 12, 22, 12, 0, 0);
+
+      final limiter1 = AuthRateLimiter(
         maxAttempts: 3,
         baseLockoutSeconds: 30,
         maxLockoutSeconds: 120,
         clock: () => now,
+        vault: vault,
       );
 
-      expect(limiter.recordFailure('user@test.com'), isNull);
-      expect(limiter.recordFailure('user@test.com'), isNull);
-      expect(limiter.isLocked('user@test.com'), isFalse);
+      expect(await limiter1.recordFailurePersisted('user@test.com'), isNull);
+      expect(await limiter1.recordFailurePersisted('user@test.com'), isNull);
+      expect(limiter1.isLocked('user@test.com'), isFalse);
 
       // 3rd failure triggers 30s lockout
-      final firstLock = limiter.recordFailure('user@test.com');
+      final firstLock = await limiter1.recordFailurePersisted('user@test.com');
       expect(firstLock, const Duration(seconds: 30));
-      expect(limiter.isLocked('USER@TEST.COM'), isTrue);
+
+      // Simulate app restart with a fresh AuthRateLimiter hydrating from vault
+      final limiter2 = AuthRateLimiter(
+        maxAttempts: 3,
+        baseLockoutSeconds: 30,
+        maxLockoutSeconds: 120,
+        clock: () => now,
+        vault: vault,
+      );
+      await limiter2.hydrate();
+      expect(limiter2.isLocked('USER@TEST.COM'), isTrue);
 
       // Advance 31 seconds -> unlocked
       now = now.add(const Duration(seconds: 31));
-      expect(limiter.isLocked('user@test.com'), isFalse);
+      expect(limiter2.isLocked('user@test.com'), isFalse);
 
       // 4th failure doubles lockout to 60s
-      final secondLock = limiter.recordFailure('user@test.com');
+      final secondLock = await limiter2.recordFailurePersisted('user@test.com');
       expect(secondLock, const Duration(seconds: 60));
 
       // Success clears lockout
-      limiter.recordSuccess('user@test.com');
-      expect(limiter.isLocked('user@test.com'), isFalse);
-      expect(limiter.failureCount('user@test.com'), 0);
+      await limiter2.recordSuccessPersisted('user@test.com');
+      expect(limiter2.isLocked('user@test.com'), isFalse);
+      expect(limiter2.failureCount('user@test.com'), 0);
     });
   });
 }

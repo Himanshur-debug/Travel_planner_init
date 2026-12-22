@@ -16,7 +16,7 @@ final passwordHasherProvider = Provider<PasswordHasher>((ref) {
 });
 
 final authRateLimiterProvider = Provider<AuthRateLimiter>((ref) {
-  return AuthRateLimiter();
+  return AuthRateLimiter(vault: ref.watch(secureVaultProvider));
 });
 
 final safeExpressionEvaluatorProvider = Provider<SafeExpressionEvaluator>((ref) {

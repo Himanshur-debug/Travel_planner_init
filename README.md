@@ -4,7 +4,7 @@ TravelGO 2.0 is a major architectural, UI/UX, and security overhaul of the origi
 
 ## Highlights
 
-- **Cross-Platform Framework (Android + iOS)**: Single Flutter 3.50 / Dart 3.14 codebase with full `android/` (Gradle Kotlin DSL, API 35, R8/ProGuard) and `ios/` (Xcode Runner, Swift `AppDelegate` & `SceneDelegate`, ATS hardened) projects.
+- **Cross-Platform Framework (Android + iOS)**: Single Flutter 3.50 / Dart 3.14 codebase with full `android/` (Gradle Kotlin DSL, API 36, R8/ProGuard) and `ios/` (Xcode Runner, Swift `AppDelegate` & `SceneDelegate`, ATS hardened) projects.
 - **Security Hardening**:
   - Salted **PBKDF2-HMAC-SHA256** (100,000 iterations) + constant-time verification
   - Hardware-backed **Android Keystore / iOS Keychain** storage via `flutter_secure_storage`

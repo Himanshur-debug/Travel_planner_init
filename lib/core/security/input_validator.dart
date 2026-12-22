@@ -169,13 +169,24 @@ class InputValidator {
     return null;
   }
 
+  static String? validateExpenseDescription(String? value) {
+    final cleaned = InputSanitizer.sanitizeSingleLine(value ?? '');
+    if (cleaned.isEmpty) {
+      return 'Expense description is required.';
+    }
+    if (cleaned.length > 100) {
+      return 'Description must be 100 characters or fewer.';
+    }
+    return null;
+  }
+
   static String? validateAmount(String? value) {
     final cleaned = (value ?? '').trim().replaceAll(',', '');
     if (cleaned.isEmpty) {
       return 'Amount is required.';
     }
     final amount = double.tryParse(cleaned);
-    if (amount == null || amount.isNaN || amount.isInfinite || amount <= 0) {
+    if (amount == null || !amount.isFinite || amount <= 0) {
       return 'Enter a valid positive amount.';
     }
     if (amount > 100000000) {
@@ -218,9 +229,14 @@ class InputSanitizer {
   }
 }
 
-/// Constructs properly encoded, allowlisted URIs for external Maps launch.
+/// Constructs properly encoded, host- and scheme-allowlisted URIs for Maps.
 class SafeUriBuilder {
-  static const Set<String> _allowedSchemes = {'https', 'geo', 'maps'};
+  static const Set<String> _allowedSchemes = <String>{'https', 'geo', 'maps'};
+  static const Set<String> _allowedHttpsHosts = <String>{
+    'www.google.com',
+    'maps.google.com',
+    'maps.apple.com',
+  };
 
   /// Builds an HTTPS Google Maps search URI with strict query encoding.
   static Uri buildWebMapsSearchUri({
@@ -264,13 +280,22 @@ class SafeUriBuilder {
     );
   }
 
-  /// Validates that an outbound [uri] uses only an explicitly allowed scheme.
+  /// Validates that an outbound [uri] uses only an allowlisted scheme,
+  /// rejects embedded userInfo credentials, and pins HTTPS destinations
+  /// to trusted Maps hosts.
   static bool isSafeLaunchUri(Uri uri) {
-    if (!_allowedSchemes.contains(uri.scheme.toLowerCase())) {
+    final scheme = uri.scheme.toLowerCase();
+    if (!_allowedSchemes.contains(scheme)) {
       return false;
     }
-    if (uri.scheme.toLowerCase() == 'https' && uri.host.isEmpty) {
+    if (uri.userInfo.isNotEmpty) {
       return false;
+    }
+    if (scheme == 'https') {
+      final host = uri.host.toLowerCase();
+      if (host.isEmpty || !_allowedHttpsHosts.contains(host)) {
+        return false;
+      }
     }
     return true;
   }

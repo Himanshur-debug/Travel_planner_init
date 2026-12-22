@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [master, main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     name: Analyze, Test & Build Android APK
@@ -24,6 +31,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.0'
           channel: stable
           cache: true
 
@@ -36,5 +44,7 @@ jobs:
       - name: Run unit and widget tests
         run: flutter test --exclude-tags screenshots
 
-      - name: Build Android Release APK
+      - name: Build Android Release APK (CI smoke build)
+        env:
+          ALLOW_DEBUG_RELEASE_SIGNING: 'true'
         run: flutter build apk --release

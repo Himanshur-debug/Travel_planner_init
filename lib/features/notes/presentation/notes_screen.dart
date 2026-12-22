@@ -21,6 +21,15 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
   final _searchController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    final initialQuery = ref.read(notesControllerProvider).searchQuery;
+    if (initialQuery.isNotEmpty) {
+      _searchController.text = initialQuery;
+    }
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
@@ -59,8 +68,17 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
     final filtered = notesState.filteredNotes;
     final theme = Theme.of(context);
     final firstName = (user?.name ?? 'Explorer').split(' ').first;
+    final hasActiveFilters = notesState.searchQuery.trim().isNotEmpty ||
+        notesState.selectedCategory != null;
+    final bottomClearance = MediaQuery.paddingOf(context).bottom + 156;
+
+    if (_searchController.text != notesState.searchQuery &&
+        notesState.searchQuery.isEmpty) {
+      _searchController.clear();
+    }
 
     return CustomScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
@@ -104,16 +122,19 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
                               ],
                             ),
                           ),
-                          CircleAvatar(
-                            radius: 22,
-                            backgroundColor:
-                                Colors.white.withValues(alpha: 0.18),
-                            child: Text(
-                              user?.initials ?? 'TG',
-                              style: const TextStyle(
-                                fontFamily: 'Ubuntu',
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
+                          Semantics(
+                            label: 'Signed in as ${user?.name ?? 'Explorer'}',
+                            child: CircleAvatar(
+                              radius: 22,
+                              backgroundColor:
+                                  Colors.white.withValues(alpha: 0.18),
+                              child: Text(
+                                user?.initials ?? 'TG',
+                                style: const TextStyle(
+                                  fontFamily: 'Ubuntu',
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ),
@@ -156,6 +177,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
               child: TextField(
                 key: const Key('notes_search_field'),
                 controller: _searchController,
+                textInputAction: TextInputAction.search,
                 onChanged: (v) =>
                     ref.read(notesControllerProvider.notifier).setSearchQuery(v),
                 decoration: InputDecoration(
@@ -163,6 +185,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
                   prefixIcon: const Icon(Icons.search_rounded),
                   suffixIcon: notesState.searchQuery.isNotEmpty
                       ? IconButton(
+                          tooltip: 'Clear search',
                           onPressed: () {
                             _searchController.clear();
                             ref
@@ -181,7 +204,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
           padding: const EdgeInsets.only(top: 12),
           sliver: SliverToBoxAdapter(
             child: SizedBox(
-              height: 40,
+              height: 44,
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -217,26 +240,45 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
             hasScrollBody: false,
             child: Center(
               child: Padding(
-                padding: const EdgeInsets.all(32),
+                padding: EdgeInsets.fromLTRB(32, 24, 32, bottomClearance),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Icon(
-                      Icons.auto_stories_outlined,
+                      hasActiveFilters
+                          ? Icons.filter_alt_off_outlined
+                          : Icons.auto_stories_outlined,
                       size: 52,
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'No travel notes found',
+                      hasActiveFilters
+                          ? 'No matching notes'
+                          : 'Start your travel journal',
                       style: theme.textTheme.titleMedium,
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Tap "New Note" to capture a city itinerary, food list, or packing checklist.',
+                      hasActiveFilters
+                          ? 'Try a different keyword or reset your category filter.'
+                          : 'Tap "New Note" to capture a city itinerary, food list, or packing checklist.',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodySmall,
                     ),
+                    if (hasActiveFilters) ...<Widget>[
+                      const SizedBox(height: 14),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          _searchController.clear();
+                          ref
+                              .read(notesControllerProvider.notifier)
+                              .clearFilters();
+                        },
+                        icon: const Icon(Icons.clear_all_rounded, size: 18),
+                        label: const Text('Clear Filters'),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -244,7 +286,7 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
           )
         else
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 108),
+            padding: EdgeInsets.fromLTRB(18, 16, 18, bottomClearance),
             sliver: SliverToBoxAdapter(
               child: _MasonryNotesGrid(
                 notes: filtered,
@@ -335,11 +377,18 @@ class _CategoryPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return ScaleBounceTap(
       onTap: onTap,
+      selected: selected,
+      semanticLabel: '$label category filter',
+      excludeSemantics: true,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+        duration: reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 200),
+        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           color: selected ? theme.colorScheme.primary : theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(14),
@@ -448,199 +497,203 @@ class _TravelNoteCard extends StatelessWidget {
     final accent = AppColors.noteAccent(note.colorIndex);
     final dateStr = DateFormat('MMM d').format(note.updatedAt);
 
-    return Hero(
-      tag: 'note_${note.id}',
-      child: Material(
-        color: Colors.transparent,
-        child: ScaleBounceTap(
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: tint,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: accent.withValues(
-                  alpha: theme.brightness == Brightness.dark ? 0.35 : 0.22,
-                ),
-              ),
+    return ScaleBounceTap(
+      onTap: onTap,
+      semanticLabel:
+          'Open travel note ${note.title}, ${note.city.isEmpty ? 'Trip' : note.city}',
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 8, 8, 14),
+        decoration: BoxDecoration(
+          color: tint,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: accent.withValues(
+              alpha: theme.brightness == Brightness.dark ? 0.35 : 0.22,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: <Widget>[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: <Widget>[
-                    Flexible(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(Icons.place_rounded, size: 12, color: accent),
-                            const SizedBox(width: 3),
-                            Flexible(
-                              child: Text(
-                                note.city.isEmpty ? 'Trip' : note.city,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: 'Ubuntu',
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: accent,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    PopupMenuButton<String>(
-                      padding: EdgeInsets.zero,
-                      onSelected: (value) {
-                        if (value == 'pin') onTogglePin();
-                        if (value == 'edit') onTap();
-                        if (value == 'delete') onDelete();
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(
-                          Icons.more_horiz_rounded,
-                          size: 18,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      itemBuilder: (ctx) => <PopupMenuEntry<String>>[
-                        PopupMenuItem<String>(
-                          value: 'pin',
-                          child: Text(note.isPinned ? 'Unpin Note' : 'Pin Note'),
-                        ),
-                        const PopupMenuItem<String>(
-                          value: 'edit',
-                          child: Text('Edit Note'),
-                        ),
-                        PopupMenuItem<String>(
-                          value: 'delete',
-                          child: Text(
-                            'Delete',
-                            style: TextStyle(color: theme.colorScheme.error),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        note.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          height: 1.25,
-                        ),
-                      ),
-                    ),
-                    if (note.isPinned)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 4, top: 2),
-                        child: Icon(
-                          Icons.push_pin_rounded,
-                          size: 14,
-                          color: accent,
-                        ),
-                      ),
-                  ],
-                ),
-                if (note.subtitle.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 4),
-                  Text(
-                    note.subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                Text(
-                  note.body,
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurface.withValues(alpha: 0.78),
-                    height: 1.4,
-                  ),
-                ),
-                if (note.checklist.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 10),
-                  Container(
+                Flexible(
+                  child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
-                      vertical: 5,
+                      vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: theme.colorScheme.surface.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(10),
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        Icon(
-                          Icons.checklist_rounded,
-                          size: 13,
-                          color: accent,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '${note.completedChecklistCount}/${note.checklist.length} done',
-                          style: TextStyle(
-                            fontFamily: 'Ubuntu',
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: theme.colorScheme.onSurface,
+                        Icon(Icons.place_rounded, size: 12, color: accent),
+                        const SizedBox(width: 3),
+                        Flexible(
+                          child: Text(
+                            note.city.isEmpty ? 'Trip' : note.city,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'Ubuntu',
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: accent,
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                ],
-                const SizedBox(height: 10),
-                Row(
-                  children: <Widget>[
-                    Icon(
-                      note.category.icon,
-                      size: 13,
+                ),
+                SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: PopupMenuButton<String>(
+                    tooltip: 'More options for ${note.title}',
+                    padding: EdgeInsets.zero,
+                    iconSize: 20,
+                    icon: Icon(
+                      Icons.more_horiz_rounded,
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        note.category.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall,
+                    onSelected: (value) {
+                      if (value == 'pin') onTogglePin();
+                      if (value == 'edit') onTap();
+                      if (value == 'delete') onDelete();
+                    },
+                    itemBuilder: (ctx) => <PopupMenuEntry<String>>[
+                      PopupMenuItem<String>(
+                        value: 'pin',
+                        child: Text(note.isPinned ? 'Unpin Note' : 'Pin Note'),
                       ),
-                    ),
-                    Text(dateStr, style: theme.textTheme.labelSmall),
-                  ],
+                      const PopupMenuItem<String>(
+                        value: 'edit',
+                        child: Text('Edit Note'),
+                      ),
+                      PopupMenuItem<String>(
+                        value: 'delete',
+                        child: Text(
+                          'Delete',
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-          ),
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          note.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            height: 1.25,
+                          ),
+                        ),
+                      ),
+                      if (note.isPinned)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4, top: 2),
+                          child: Icon(
+                            Icons.push_pin_rounded,
+                            size: 14,
+                            color: accent,
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (note.subtitle.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      note.subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Text(
+                    note.body,
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.78),
+                      height: 1.4,
+                    ),
+                  ),
+                  if (note.checklist.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            Icons.checklist_rounded,
+                            size: 13,
+                            color: accent,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '${note.completedChecklistCount}/${note.checklist.length} done',
+                            style: TextStyle(
+                              fontFamily: 'Ubuntu',
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        note.category.icon,
+                        size: 13,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          note.category.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
+                      Text(dateStr, style: theme.textTheme.labelSmall),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

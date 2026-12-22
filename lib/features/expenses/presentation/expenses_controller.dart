@@ -6,6 +6,7 @@ import '../../../core/providers/app_providers.dart';
 import '../../../core/security/input_validator.dart';
 import '../../../core/security/secure_id_generator.dart';
 import '../../../core/security/secure_vault_storage.dart';
+import '../../auth/presentation/auth_controller.dart';
 import '../domain/travel_expense.dart';
 
 class ExpensesState {
@@ -40,47 +41,80 @@ class ExpensesState {
 class ExpensesController extends StateNotifier<ExpensesState> {
   ExpensesController(
     this._vault, {
+    required String? userId,
+    bool isDemo = false,
     List<TravelExpense>? seedExpenses,
     double? seedBudget,
-  }) : super(
+  })  : _userId = userId,
+        _isDemo = isDemo,
+        super(
           ExpensesState(
             expenses: seedExpenses ?? const <TravelExpense>[],
             budgetLimit: seedBudget ?? 45000,
           ),
         ) {
-    if (seedExpenses == null) {
+    if (seedExpenses != null) {
+      state = state.copyWith(isLoaded: true);
+    } else if (_userId != null && _userId.isNotEmpty) {
       Future<void>.microtask(load);
     } else {
       state = state.copyWith(isLoaded: true);
     }
   }
 
-  static const String _expensesKey = 'travelgo_v2_expenses';
-  static const String _budgetKey = 'travelgo_v2_budget_limit';
-
   final SecureKeyValueStore _vault;
+  final String? _userId;
+  final bool _isDemo;
+
+  String? get _expensesKey => (_userId == null || _userId.isEmpty)
+      ? null
+      : 'travelgo_v2_expenses_$_userId';
+  String? get _budgetKey => (_userId == null || _userId.isEmpty)
+      ? null
+      : 'travelgo_v2_budget_$_userId';
 
   Future<void> load() async {
-    final rawExpenses = await _vault.read(_expensesKey);
-    final rawBudget = await _vault.read(_budgetKey);
+    final expKey = _expensesKey;
+    final budKey = _budgetKey;
+    if (expKey == null || budKey == null) {
+      if (mounted) {
+        state = state.copyWith(expenses: const <TravelExpense>[], isLoaded: true);
+      }
+      return;
+    }
+
+    final rawExpenses = await _vault.read(expKey);
+    final rawBudget = await _vault.read(budKey);
+    if (!mounted) return;
+
     final parsedBudget = double.tryParse(rawBudget ?? '') ?? 45000;
 
     if (rawExpenses == null || rawExpenses.isEmpty) {
-      final starter = defaultStarterExpenses();
+      final initial = _isDemo ? defaultStarterExpenses() : const <TravelExpense>[];
       state = state.copyWith(
-        expenses: starter,
+        expenses: initial,
         budgetLimit: parsedBudget,
         isLoaded: true,
       );
-      await _persist(starter, parsedBudget);
+      if (initial.isNotEmpty) {
+        await _persist(initial, parsedBudget);
+      }
       return;
     }
 
     try {
-      final decoded = jsonDecode(rawExpenses) as List<dynamic>;
+      final decoded = jsonDecode(rawExpenses);
+      if (decoded is! List<dynamic>) {
+        state = state.copyWith(
+          expenses: const <TravelExpense>[],
+          budgetLimit: parsedBudget,
+          isLoaded: true,
+        );
+        return;
+      }
       final loaded = decoded
-          .map((e) => TravelExpense.fromJson(
-              Map<String, dynamic>.from(e as Map<dynamic, dynamic>)))
+          .whereType<Map<dynamic, dynamic>>()
+          .map((e) => TravelExpense.fromJson(Map<String, dynamic>.from(e)))
           .toList()
         ..sort((a, b) => b.date.compareTo(a.date));
       state = state.copyWith(
@@ -88,10 +122,9 @@ class ExpensesController extends StateNotifier<ExpensesState> {
         budgetLimit: parsedBudget,
         isLoaded: true,
       );
-    } on FormatException {
-      final starter = defaultStarterExpenses();
+    } catch (_) {
       state = state.copyWith(
-        expenses: starter,
+        expenses: const <TravelExpense>[],
         budgetLimit: parsedBudget,
         isLoaded: true,
       );
@@ -138,7 +171,7 @@ class ExpensesController extends StateNotifier<ExpensesState> {
   }
 
   Future<void> updateBudgetLimit(double limit) async {
-    if (limit <= 0 || limit.isNaN || limit.isInfinite) return;
+    if (!limit.isFinite || limit <= 0) return;
     state = state.copyWith(budgetLimit: limit);
     await _persist(state.expenses, limit);
   }
@@ -150,11 +183,14 @@ class ExpensesController extends StateNotifier<ExpensesState> {
   }
 
   Future<void> _persist(List<TravelExpense> expenses, double budget) async {
+    final expKey = _expensesKey;
+    final budKey = _budgetKey;
+    if (expKey == null || budKey == null) return;
     await _vault.write(
-      _expensesKey,
+      expKey,
       jsonEncode(expenses.map((e) => e.toJson()).toList()),
     );
-    await _vault.write(_budgetKey, budget.toString());
+    await _vault.write(budKey, budget.toString());
   }
 
   static List<TravelExpense> defaultStarterExpenses() {
@@ -211,5 +247,10 @@ class ExpensesController extends StateNotifier<ExpensesState> {
 
 final expensesControllerProvider =
     StateNotifierProvider<ExpensesController, ExpensesState>((ref) {
-  return ExpensesController(ref.watch(secureVaultProvider));
+  final user = ref.watch(authControllerProvider.select((s) => s.user));
+  return ExpensesController(
+    ref.watch(secureVaultProvider),
+    userId: user?.id,
+    isDemo: user?.isDemo ?? false,
+  );
 });

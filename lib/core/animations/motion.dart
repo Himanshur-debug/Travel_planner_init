@@ -6,7 +6,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
 
-/// Smooth staggered slide + fade entrance animation for cards and sections.
+/// Smooth staggered slide + fade entrance animation that respects system
+/// Reduced Motion (`MediaQuery.disableAnimationsOf`).
 class StaggeredEntrance extends StatefulWidget {
   const StaggeredEntrance({
     super.key,
@@ -31,6 +32,7 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
   late final Animation<double> _opacity;
   late final Animation<Offset> _slide;
   Timer? _delayTimer;
+  bool _started = false;
 
   @override
   void initState() {
@@ -45,6 +47,18 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
       begin: Offset(0, widget.offsetY),
       end: Offset.zero,
     ).animate(curved);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 1.0;
+      return;
+    }
 
     final delayMs = (widget.index * 55).clamp(0, 320);
     if (delayMs == 0) {
@@ -83,7 +97,8 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
   }
 }
 
-/// Tactile press-bounce micro-interaction with subtle haptic feedback.
+/// Accessible tactile press-bounce micro-interaction with subtle haptics,
+/// keyboard focus activation, and screen-reader semantics.
 class ScaleBounceTap extends StatefulWidget {
   const ScaleBounceTap({
     super.key,
@@ -92,6 +107,9 @@ class ScaleBounceTap extends StatefulWidget {
     this.onLongPress,
     this.pressedScale = 0.96,
     this.haptic = true,
+    this.semanticLabel,
+    this.selected,
+    this.excludeSemantics = false,
   });
 
   final Widget child;
@@ -99,6 +117,9 @@ class ScaleBounceTap extends StatefulWidget {
   final VoidCallback? onLongPress;
   final double pressedScale;
   final bool haptic;
+  final String? semanticLabel;
+  final bool? selected;
+  final bool excludeSemantics;
 
   @override
   State<ScaleBounceTap> createState() => _ScaleBounceTapState();
@@ -113,33 +134,55 @@ class _ScaleBounceTapState extends State<ScaleBounceTap> {
     }
   }
 
+  void _activate() {
+    if (widget.onTap == null) return;
+    if (widget.haptic) {
+      HapticFeedback.selectionClick();
+    }
+    widget.onTap!();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: widget.onTap == null ? null : (_) => _setPressed(true),
-      onTapUp: widget.onTap == null ? null : (_) => _setPressed(false),
-      onTapCancel: () => _setPressed(false),
-      onTap: widget.onTap == null
-          ? null
-          : () {
-              if (widget.haptic) {
-                HapticFeedback.selectionClick();
-              }
-              widget.onTap!();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Semantics(
+      button: true,
+      enabled: widget.onTap != null,
+      selected: widget.selected,
+      label: widget.semanticLabel,
+      excludeSemantics: widget.excludeSemantics && widget.semanticLabel != null,
+      child: FocusableActionDetector(
+        enabled: widget.onTap != null,
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              _activate();
+              return null;
             },
-      onLongPress: widget.onLongPress,
-      child: AnimatedScale(
-        scale: _pressed ? widget.pressedScale : 1.0,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOutQuad,
-        child: widget.child,
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: widget.onTap == null ? null : (_) => _setPressed(true),
+          onTapUp: widget.onTap == null ? null : (_) => _setPressed(false),
+          onTapCancel: () => _setPressed(false),
+          onTap: widget.onTap == null ? null : _activate,
+          onLongPress: widget.onLongPress,
+          child: AnimatedScale(
+            scale: (!reduceMotion && _pressed) ? widget.pressedScale : 1.0,
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 120),
+            curve: Curves.easeOutQuad,
+            child: widget.child,
+          ),
+        ),
       ),
     );
   }
 }
 
-/// Custom-painted animated TravelGO compass brand mark.
+/// Custom-painted animated TravelGO compass brand mark that honors Reduced Motion.
 class AnimatedCompassLogo extends StatefulWidget {
   const AnimatedCompassLogo({
     super.key,
@@ -165,8 +208,17 @@ class _AnimatedCompassLogoState extends State<AnimatedCompassLogo>
       vsync: this,
       duration: const Duration(seconds: 7),
     );
-    if (widget.animate) {
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final shouldAnimate =
+        widget.animate && !MediaQuery.disableAnimationsOf(context);
+    if (shouldAnimate && !_controller.isAnimating) {
       _controller.repeat();
+    } else if (!shouldAnimate && _controller.isAnimating) {
+      _controller.stop();
     }
   }
 
@@ -178,22 +230,28 @@ class _AnimatedCompassLogoState extends State<AnimatedCompassLogo>
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: widget.size,
-      height: widget.size,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final needleAngle = widget.animate
-              ? math.sin(_controller.value * 2 * math.pi) * 0.14 - 0.65
-              : -0.65;
-          return CustomPaint(
-            painter: _CompassLogoPainter(
-              ringProgress: _controller.value,
-              needleAngle: needleAngle,
-            ),
-          );
-        },
+    final shouldAnimate =
+        widget.animate && !MediaQuery.disableAnimationsOf(context);
+    return Semantics(
+      label: 'TravelGO compass emblem',
+      image: true,
+      child: SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final needleAngle = shouldAnimate
+                ? math.sin(_controller.value * 2 * math.pi) * 0.14 - 0.65
+                : -0.65;
+            return CustomPaint(
+              painter: _CompassLogoPainter(
+                ringProgress: _controller.value,
+                needleAngle: needleAngle,
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -213,7 +271,6 @@ class _CompassLogoPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = size.width / 2;
 
-    // Rounded badge gradient background
     final bgRect = Rect.fromCircle(center: center, radius: radius);
     final bgPaint = Paint()
       ..shader = const LinearGradient(
@@ -226,14 +283,12 @@ class _CompassLogoPainter extends CustomPainter {
       bgPaint,
     );
 
-    // Outer compass dial
     final dialPaint = Paint()
       ..color = Colors.white.withValues(alpha: 0.78)
       ..style = PaintingStyle.stroke
       ..strokeWidth = size.width * 0.032;
     canvas.drawCircle(center, radius * 0.72, dialPaint);
 
-    // Subtle animated arc highlight
     final arcPaint = Paint()
       ..color = AppColors.amberSand.withValues(alpha: 0.85)
       ..style = PaintingStyle.stroke
@@ -247,7 +302,6 @@ class _CompassLogoPainter extends CustomPainter {
       arcPaint,
     );
 
-    // Compass needle
     canvas.save();
     canvas.translate(center.dx, center.dy);
     canvas.rotate(needleAngle);
@@ -269,7 +323,6 @@ class _CompassLogoPainter extends CustomPainter {
       ..close();
     canvas.drawPath(southPath, Paint()..color = Colors.white);
 
-    // Center hub
     canvas.drawCircle(
       Offset.zero,
       radius * 0.12,
@@ -355,7 +408,6 @@ class _TopographicLinesPainter extends CustomPainter {
       );
     }
 
-    // Subtle flight arc curve
     final routePaint = Paint()
       ..color = AppColors.amberSand.withValues(alpha: 0.25)
       ..style = PaintingStyle.stroke
@@ -375,7 +427,7 @@ class _TopographicLinesPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// Animated circular progress ring for budget tracking.
+/// Animated circular progress ring for budget tracking (Reduced Motion aware).
 class AnimatedBudgetRing extends StatelessWidget {
   const AnimatedBudgetRing({
     super.key,
@@ -395,9 +447,12 @@ class AnimatedBudgetRing extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final clamped = progress.clamp(0.0, 1.0);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: clamped),
-      duration: const Duration(milliseconds: 780),
+      tween: Tween<double>(begin: reduceMotion ? clamped : 0, end: clamped),
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 780),
       curve: Curves.easeOutCubic,
       builder: (context, animatedValue, _) {
         return SizedBox(
@@ -496,7 +551,7 @@ class DonutSegment {
   final Color color;
 }
 
-/// Smoothly animated multi-category donut chart for trip expenditure breakdown.
+/// Smoothly animated multi-category donut chart (Reduced Motion aware).
 class AnimatedExpenseDonut extends StatelessWidget {
   const AnimatedExpenseDonut({
     super.key,
@@ -514,9 +569,12 @@ class AnimatedExpenseDonut extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 850),
+      tween: Tween<double>(begin: reduceMotion ? 1 : 0, end: 1),
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 850),
       curve: Curves.easeOutCubic,
       builder: (context, t, _) {
         return SizedBox(

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,7 +10,8 @@ import '../features/settings/presentation/settings_controller.dart';
 import 'main_shell_screen.dart';
 
 /// Root TravelGO MaterialApp supporting adaptive Android & iOS behavior,
-/// animated transitions, Light/Dark themes, and Vault PIN lifecycle locking.
+/// reduced-motion transitions, Light/Dark status-bar sync, iOS/Android
+/// app-switcher privacy veil, and Vault PIN lifecycle locking.
 class TravelGoApp extends ConsumerStatefulWidget {
   const TravelGoApp({super.key});
 
@@ -19,6 +21,8 @@ class TravelGoApp extends ConsumerStatefulWidget {
 
 class _TravelGoAppState extends ConsumerState<TravelGoApp>
     with WidgetsBindingObserver {
+  bool _showPrivacyVeil = false;
+
   @override
   void initState() {
     super.initState();
@@ -33,8 +37,24 @@ class _TravelGoAppState extends ConsumerState<TravelGoApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      ref.read(authControllerProvider.notifier).lockVault();
+    final auth = ref.read(authControllerProvider);
+    final settings = ref.read(settingsControllerProvider);
+    final needsProtection =
+        auth.isAuthenticated && (settings.privacyShieldEnabled || auth.hasPinLock);
+
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      if (needsProtection && !_showPrivacyVeil) {
+        setState(() => _showPrivacyVeil = true);
+      }
+      if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+        ref.read(authControllerProvider.notifier).lockVault();
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_showPrivacyVeil) {
+        setState(() => _showPrivacyVeil = false);
+      }
     }
   }
 
@@ -49,9 +69,39 @@ class _TravelGoAppState extends ConsumerState<TravelGoApp>
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: settings.themeMode,
-      home: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 350),
-        child: _resolveHome(auth),
+      builder: (context, child) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final overlayStyle = isDark
+            ? SystemUiOverlayStyle.light.copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: AppColors.darkBg,
+                systemNavigationBarIconBrightness: Brightness.light,
+              )
+            : SystemUiOverlayStyle.dark.copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: AppColors.lightBg,
+                systemNavigationBarIconBrightness: Brightness.dark,
+              );
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: Stack(
+            children: <Widget>[
+              if (child != null) child,
+              if (_showPrivacyVeil) const _PrivacyVeilOverlay(),
+            ],
+          ),
+        );
+      },
+      home: Builder(
+        builder: (context) {
+          final reduceMotion = MediaQuery.disableAnimationsOf(context);
+          return AnimatedSwitcher(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 350),
+            child: _resolveHome(auth),
+          );
+        },
       ),
     );
   }
@@ -67,6 +117,48 @@ class _TravelGoAppState extends ConsumerState<TravelGoApp>
       return const PinLockOverlay(key: ValueKey<String>('pin_lock'));
     }
     return const MainShellScreen(key: ValueKey<String>('main_shell'));
+  }
+}
+
+class _PrivacyVeilOverlay extends StatelessWidget {
+  const _PrivacyVeilOverlay();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Positioned.fill(
+      child: ColoredBox(
+        color: AppColors.deepOcean,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AnimatedCompassLogo(size: 76, animate: false),
+              SizedBox(height: 16),
+              Text(
+                'TravelGO',
+                style: TextStyle(
+                  fontFamily: 'Ubuntu',
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+              SizedBox(height: 6),
+              Text(
+                'Privacy Shield Active',
+                style: TextStyle(
+                  fontFamily: 'Ubuntu',
+                  fontSize: 13,
+                  color: Colors.white70,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

@@ -20,7 +20,7 @@ void main() {
     );
   }
 
-  testWidgets('Auth screen supports Explorer Demo and switches across all 4 tabs', (
+  testWidgets('Auth screen supports Explorer Demo, tab state preservation, and all 4 tabs', (
     WidgetTester tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -45,14 +45,14 @@ void main() {
     expect(find.text('My Travel Journal'), findsOneWidget);
     expect(find.text('Kyoto Golden Loop'), findsOneWidget);
 
-    // Switch to Expenses tab & Safe Calculator sub-tab
+    // Switch to Expenses tab & Calculator sub-tab
     await tester.tap(find.byKey(const Key('nav_expenses')));
     await tester.pumpAndSettle(const Duration(milliseconds: 600));
     expect(find.text('Trip Finances'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('expenses_tab_calculator')));
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
-    expect(find.text('Zero-Eval Safe Parser'), findsOneWidget);
+    expect(find.text('Protected Calculator'), findsOneWidget);
 
     // Clear and compute 7 + 8 = 15
     await tester.tap(find.byKey(const Key('calc_key_C')));
@@ -64,11 +64,15 @@ void main() {
     await tester.pump();
     expect(find.text('= 15'), findsOneWidget);
 
-    // Switch to Explore Maps tab
+    // Switch to Explore Maps tab and back to Expenses: IndexedStack preserves '= 15'
     await tester.tap(find.byKey(const Key('nav_explore')));
     await tester.pumpAndSettle(const Duration(milliseconds: 600));
     expect(find.text('Nearby Essentials'), findsOneWidget);
     expect(find.text('Hotels Nearby'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('nav_expenses')));
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(find.text('= 15'), findsOneWidget);
 
     // Switch to Security & Settings tab
     await tester.tap(find.byKey(const Key('nav_settings')));

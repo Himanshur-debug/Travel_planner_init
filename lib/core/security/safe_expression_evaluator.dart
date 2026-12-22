@@ -2,16 +2,22 @@
 ///
 /// Replaces legacy Rhino JavaScript evaluation (`rhino-android`) to eliminate
 /// arbitrary code execution risks while supporting standard calculator syntax:
-/// `+`, `-`, `*`, `/`, `×`, `÷`, `%`, decimals, unary signs, and parentheses.
+/// `+`, `-`, `*`, `/`, `×`, `÷`, `%` (including intuitive `A + B%` / `A - B%`
+/// additive percentages), implicit multiplication (`2(3+4)`), decimals,
+/// unary signs, and parentheses.
 class SafeExpressionEvaluator {
   static const int maxExpressionLength = 128;
   static const int maxNestingDepth = 16;
 
+  /// Upper magnitude bound ensuring formatted results never switch to
+  /// scientific notation (`e+`) that would fail round-trip parsing.
+  static const double maxMagnitude = 1e12;
+
   static final RegExp _allowedChars = RegExp(r'^[0-9+\-*/×÷().%\s]+$');
 
-  /// Evaluates [expression] safely and returns a finite [double].
+  /// Evaluates [expression] safely and returns a finite, bounded [double].
   /// Throws [FormatException] on invalid syntax, injection attempts,
-  /// excessive length/depth, or division by zero.
+  /// excessive length/depth, overflow, or division by zero.
   double evaluate(String expression) {
     final trimmed = expression.trim();
     if (trimmed.isEmpty) {
@@ -37,25 +43,34 @@ class SafeExpressionEvaluator {
         'Unexpected token "${parser.current}" at position ${parser.position}.',
       );
     }
-    if (result.isNaN || result.isInfinite) {
+    if (!result.isFinite || result.abs() >= maxMagnitude) {
       throw const FormatException('Result is undefined or out of range.');
     }
     return result;
   }
 
-  /// Formats a numeric result cleanly, suppressing binary floating-point noise
-  /// (e.g. `0.1 + 0.2` -> `"0.3"`).
+  /// Formats a numeric result cleanly without scientific notation, suppressing
+  /// binary floating-point noise (e.g. `0.1 + 0.2` -> `"0.3"`).
   String formatResult(double value) {
-    if (value.isNaN || value.isInfinite) {
+    if (!value.isFinite || value.abs() >= maxMagnitude) {
       return 'Error';
     }
-    final normalized = value.abs() < 1e-12 ? 0.0 : value;
+    final normalized = value.abs() < 1e-9 ? 0.0 : value;
     final rounded = double.parse(normalized.toStringAsPrecision(12));
-    if (rounded == rounded.truncateToDouble() && rounded.abs() < 1e12) {
+    if (rounded == rounded.truncateToDouble()) {
       return rounded.truncate().toString();
     }
-    return rounded.toString();
+    // Use fixed-point formatting and strip trailing zeros so scientific
+    // notation (e.g. `1e-7`) is never emitted into the calculator buffer.
+    final fixed = rounded.toStringAsFixed(8);
+    return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
   }
+}
+
+class _TermResult {
+  const _TermResult(this.value, {this.isBarePercent = false});
+  final double value;
+  final bool isBarePercent;
 }
 
 class _Parser {
@@ -69,24 +84,32 @@ class _Parser {
   String get current => _input[position];
 
   // expression := term (('+' | '-') term)*
+  // Supports intuitive travel-tax percentages: `1850 + 18%` => `1850 + (1850 * 0.18)`.
   double parseExpression() {
-    var value = _parseTerm();
+    var value = _parseTerm().value;
     while (!isAtEnd && (current == '+' || current == '-')) {
       final op = current;
       position++;
       final right = _parseTerm();
-      value = op == '+' ? value + right : value - right;
+      final delta = right.isBarePercent ? value * right.value : right.value;
+      value = op == '+' ? value + delta : value - delta;
     }
     return value;
   }
 
-  // term := unary (('*' | '/') unary)*
-  double _parseTerm() {
-    var value = _parseUnary();
-    while (!isAtEnd && (current == '*' || current == '/')) {
-      final op = current;
-      position++;
-      final right = _parseUnary();
+  // term := unary (('*' | '/' | implicit '(') unary)*
+  _TermResult _parseTerm() {
+    final first = _parseUnary();
+    var value = first.value;
+    var barePercent = first.isBarePercent;
+
+    while (!isAtEnd && (current == '*' || current == '/' || current == '(')) {
+      barePercent = false;
+      final op = current == '(' ? '*' : current;
+      if (current == '*' || current == '/') {
+        position++;
+      }
+      final right = _parseUnary().value;
       if (op == '/') {
         if (right == 0) {
           throw const FormatException('Division by zero is not allowed.');
@@ -96,28 +119,33 @@ class _Parser {
         value *= right;
       }
     }
-    return value;
+    return _TermResult(value, isBarePercent: barePercent);
   }
 
   // unary := ('+' | '-') unary | postfix
-  double _parseUnary() {
+  _TermResult _parseUnary() {
     if (!isAtEnd && (current == '+' || current == '-')) {
       final op = current;
       position++;
       final inner = _parseUnary();
-      return op == '-' ? -inner : inner;
+      return _TermResult(
+        op == '-' ? -inner.value : inner.value,
+        isBarePercent: inner.isBarePercent,
+      );
     }
     return _parsePostfix();
   }
 
   // postfix := primary ('%')*
-  double _parsePostfix() {
+  _TermResult _parsePostfix() {
     var value = _parsePrimary();
+    var hasPercent = false;
     while (!isAtEnd && current == '%') {
       position++;
       value /= 100.0;
+      hasPercent = true;
     }
-    return value;
+    return _TermResult(value, isBarePercent: hasPercent);
   }
 
   // primary := number | '(' expression ')'
@@ -155,7 +183,9 @@ class _Parser {
         position++;
       } else if (ch == '.') {
         if (hasDot) {
-          throw FormatException('Multiple decimal points at position $position.');
+          throw FormatException(
+            'Multiple decimal points at position $position.',
+          );
         }
         hasDot = true;
         position++;

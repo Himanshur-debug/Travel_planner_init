@@ -50,10 +50,17 @@ class AuthController extends StateNotifier<AuthState> {
   }
 
   final AuthRepository _repository;
+  int _sessionEpoch = 0;
 
   Future<void> initialize() async {
+    final epoch = _sessionEpoch;
     final restored = await _repository.restoreSession();
-    final hasPin = await _repository.hasAppPin();
+    if (!mounted || epoch != _sessionEpoch) return;
+
+    final hasPin =
+        restored != null ? await _repository.hasAppPin(restored.id) : false;
+    if (!mounted || epoch != _sessionEpoch) return;
+
     state = state.copyWith(
       user: restored,
       clearUser: restored == null,
@@ -68,12 +75,17 @@ class AuthController extends StateNotifier<AuthState> {
     required String email,
     required String password,
   }) async {
+    final epoch = ++_sessionEpoch;
     state = state.copyWith(isLoading: true, clearError: true);
     final result = await _repository.login(email: email, password: password);
+    if (!mounted || epoch != _sessionEpoch) return false;
+
     if (result.isSuccess && result.user != null) {
-      final hasPin = await _repository.hasAppPin();
+      final hasPin = await _repository.hasAppPin(result.user!.id);
+      if (!mounted || epoch != _sessionEpoch) return false;
       state = state.copyWith(
         user: result.user,
+        isInitialized: true,
         isLoading: false,
         hasPinLock: hasPin,
         isVaultLocked: false,
@@ -82,6 +94,7 @@ class AuthController extends StateNotifier<AuthState> {
       return true;
     }
     state = state.copyWith(
+      isInitialized: true,
       isLoading: false,
       errorMessage: result.errorMessage,
     );
@@ -94,6 +107,7 @@ class AuthController extends StateNotifier<AuthState> {
     required String phone,
     required String password,
   }) async {
+    final epoch = ++_sessionEpoch;
     state = state.copyWith(isLoading: true, clearError: true);
     final result = await _repository.register(
       name: name,
@@ -101,16 +115,23 @@ class AuthController extends StateNotifier<AuthState> {
       phone: phone,
       password: password,
     );
+    if (!mounted || epoch != _sessionEpoch) return false;
+
     if (result.isSuccess && result.user != null) {
+      final hasPin = await _repository.hasAppPin(result.user!.id);
+      if (!mounted || epoch != _sessionEpoch) return false;
       state = state.copyWith(
         user: result.user,
+        isInitialized: true,
         isLoading: false,
+        hasPinLock: hasPin,
         isVaultLocked: false,
         clearError: true,
       );
       return true;
     }
     state = state.copyWith(
+      isInitialized: true,
       isLoading: false,
       errorMessage: result.errorMessage,
     );
@@ -131,49 +152,78 @@ class AuthController extends StateNotifier<AuthState> {
   }
 
   Future<void> signInDemo() async {
+    final epoch = ++_sessionEpoch;
     state = state.copyWith(isLoading: true, clearError: true);
     final demo = await _repository.signInDemo();
+    if (!mounted || epoch != _sessionEpoch) return;
+
+    final hasPin = await _repository.hasAppPin(demo.id);
+    if (!mounted || epoch != _sessionEpoch) return;
+
     state = state.copyWith(
       user: demo,
+      isInitialized: true,
       isLoading: false,
+      hasPinLock: hasPin,
       isVaultLocked: false,
       clearError: true,
     );
   }
 
   Future<void> logout() async {
+    ++_sessionEpoch;
     await _repository.logout();
+    if (!mounted) return;
     state = state.copyWith(
       clearUser: true,
+      isInitialized: true,
+      hasPinLock: false,
       isVaultLocked: false,
       clearError: true,
     );
   }
 
   Future<String?> enablePinLock(String pin) async {
-    final err = await _repository.setAppPin(pin);
+    final userId = state.user?.id;
+    if (userId == null || userId.isEmpty) return 'Sign in to enable PIN lock.';
+    final err = await _repository.setAppPin(userId, pin);
+    if (!mounted) return err;
     if (err != null) return err;
     state = state.copyWith(hasPinLock: true, isVaultLocked: false);
     return null;
   }
 
-  Future<void> disablePinLock() async {
-    await _repository.clearAppPin();
+  Future<PinVerifyResult> disablePinLockWithVerification(String currentPin) async {
+    final userId = state.user?.id;
+    if (userId == null || userId.isEmpty) {
+      return const PinVerifyResult.failure('No active session.');
+    }
+    final check = await _repository.verifyAppPin(userId, currentPin);
+    if (!mounted) return check;
+    if (!check.isValid) return check;
+    await _repository.clearAppPin(userId);
+    if (!mounted) return check;
     state = state.copyWith(hasPinLock: false, isVaultLocked: false);
+    return const PinVerifyResult.success();
   }
 
   void lockVault() {
-    if (state.hasPinLock && state.isAuthenticated) {
+    if (state.hasPinLock && state.isAuthenticated && !state.isVaultLocked) {
       state = state.copyWith(isVaultLocked: true);
     }
   }
 
-  Future<bool> unlockWithPin(String pin) async {
-    final valid = await _repository.verifyAppPin(pin);
-    if (valid) {
+  Future<PinVerifyResult> unlockWithPin(String pin) async {
+    final userId = state.user?.id;
+    if (userId == null || userId.isEmpty) {
+      return const PinVerifyResult.failure('No active session.');
+    }
+    final result = await _repository.verifyAppPin(userId, pin);
+    if (!mounted) return result;
+    if (result.isValid) {
       state = state.copyWith(isVaultLocked: false);
     }
-    return valid;
+    return result;
   }
 
   void clearError() {

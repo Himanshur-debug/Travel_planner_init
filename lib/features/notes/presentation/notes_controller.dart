@@ -6,6 +6,7 @@ import '../../../core/providers/app_providers.dart';
 import '../../../core/security/input_validator.dart';
 import '../../../core/security/secure_id_generator.dart';
 import '../../../core/security/secure_vault_storage.dart';
+import '../../auth/presentation/auth_controller.dart';
 import '../domain/travel_note.dart';
 
 class NotesState {
@@ -69,37 +70,61 @@ class NotesState {
 }
 
 class NotesController extends StateNotifier<NotesState> {
-  NotesController(this._vault, {List<TravelNote>? seedNotes})
-      : super(NotesState(notes: seedNotes ?? const <TravelNote>[])) {
-    if (seedNotes == null) {
+  NotesController(
+    this._vault, {
+    required String? userId,
+    bool isDemo = false,
+    List<TravelNote>? seedNotes,
+  })  : _userId = userId,
+        _isDemo = isDemo,
+        super(NotesState(notes: seedNotes ?? const <TravelNote>[])) {
+    if (seedNotes != null) {
+      state = state.copyWith(isLoaded: true);
+    } else if (_userId != null && _userId.isNotEmpty) {
       Future<void>.microtask(load);
     } else {
       state = state.copyWith(isLoaded: true);
     }
   }
 
-  static const String _storageKey = 'travelgo_v2_notes';
-
   final SecureKeyValueStore _vault;
+  final String? _userId;
+  final bool _isDemo;
+
+  String? get _storageKey =>
+      (_userId == null || _userId.isEmpty) ? null : 'travelgo_v2_notes_$_userId';
 
   Future<void> load() async {
-    final raw = await _vault.read(_storageKey);
+    final key = _storageKey;
+    if (key == null) {
+      if (mounted) state = state.copyWith(notes: const <TravelNote>[], isLoaded: true);
+      return;
+    }
+
+    final raw = await _vault.read(key);
+    if (!mounted) return;
+
     if (raw == null || raw.isEmpty) {
-      final starter = defaultStarterNotes();
-      state = state.copyWith(notes: starter, isLoaded: true);
-      await _persist(starter);
+      final initial = _isDemo ? defaultStarterNotes() : const <TravelNote>[];
+      state = state.copyWith(notes: initial, isLoaded: true);
+      if (initial.isNotEmpty) {
+        await _persist(initial);
+      }
       return;
     }
     try {
-      final decoded = jsonDecode(raw) as List<dynamic>;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List<dynamic>) {
+        state = state.copyWith(notes: const <TravelNote>[], isLoaded: true);
+        return;
+      }
       final loaded = decoded
-          .map((e) => TravelNote.fromJson(
-              Map<String, dynamic>.from(e as Map<dynamic, dynamic>)))
+          .whereType<Map<dynamic, dynamic>>()
+          .map((e) => TravelNote.fromJson(Map<String, dynamic>.from(e)))
           .toList();
       state = state.copyWith(notes: loaded, isLoaded: true);
-    } on FormatException {
-      final starter = defaultStarterNotes();
-      state = state.copyWith(notes: starter, isLoaded: true);
+    } catch (_) {
+      state = state.copyWith(notes: const <TravelNote>[], isLoaded: true);
     }
   }
 
@@ -113,6 +138,10 @@ class NotesController extends StateNotifier<NotesState> {
     } else {
       state = state.copyWith(selectedCategory: category);
     }
+  }
+
+  void clearFilters() {
+    state = state.copyWith(searchQuery: '', clearCategory: true);
   }
 
   Future<TravelNote> saveNote({
@@ -206,8 +235,10 @@ class NotesController extends StateNotifier<NotesState> {
   }
 
   Future<void> _persist(List<TravelNote> notes) async {
+    final key = _storageKey;
+    if (key == null) return;
     await _vault.write(
-      _storageKey,
+      key,
       jsonEncode(notes.map((e) => e.toJson()).toList()),
     );
   }
@@ -293,5 +324,10 @@ class NotesController extends StateNotifier<NotesState> {
 
 final notesControllerProvider =
     StateNotifierProvider<NotesController, NotesState>((ref) {
-  return NotesController(ref.watch(secureVaultProvider));
+  final user = ref.watch(authControllerProvider.select((s) => s.user));
+  return NotesController(
+    ref.watch(secureVaultProvider),
+    userId: user?.id,
+    isDemo: user?.isDemo ?? false,
+  );
 });

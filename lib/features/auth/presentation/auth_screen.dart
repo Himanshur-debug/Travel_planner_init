@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,7 +8,7 @@ import '../../../core/theme/app_theme.dart';
 import 'auth_controller.dart';
 
 /// Animated Login & Registration screen with real-time password strength meter,
-/// local encrypted account vault, and 1-tap Explorer Demo entry.
+/// autofill support, local encrypted account vault, and 1-tap Explorer Demo.
 class AuthScreen extends ConsumerStatefulWidget {
   const AuthScreen({
     super.key,
@@ -36,11 +37,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   void initState() {
     super.initState();
     _isRegister = widget.initialRegisterMode;
-    _passwordController.addListener(() {
-      if (_isRegister && mounted) {
-        setState(() {});
-      }
-    });
   }
 
   @override
@@ -57,18 +53,22 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     final notifier = ref.read(authControllerProvider.notifier);
+    final bool ok;
     if (_isRegister) {
-      await notifier.register(
+      ok = await notifier.register(
         name: _nameController.text,
         email: _emailController.text,
         phone: _phoneController.text,
         password: _passwordController.text,
       );
     } else {
-      await notifier.login(
+      ok = await notifier.login(
         email: _emailController.text,
         password: _passwordController.text,
       );
+    }
+    if (ok) {
+      TextInput.finishAutofillContext();
     }
   }
 
@@ -78,6 +78,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     final newPass = TextEditingController();
     final formKey = GlobalKey<FormState>();
     String? sheetError;
+    var submitting = false;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -112,6 +113,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     TextFormField(
                       controller: resetEmail,
                       keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         labelText: 'Registered Email',
                         prefixIcon: Icon(Icons.mail_outline_rounded),
@@ -122,6 +124,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     TextFormField(
                       controller: resetPhone,
                       keyboardType: TextInputType.phone,
+                      textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         labelText: 'Registered Phone',
                         prefixIcon: Icon(Icons.phone_outlined),
@@ -132,6 +135,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     TextFormField(
                       controller: newPass,
                       obscureText: true,
+                      textInputAction: TextInputAction.done,
                       decoration: const InputDecoration(
                         labelText: 'New Strong Password',
                         prefixIcon: Icon(Icons.lock_reset_rounded),
@@ -150,32 +154,52 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     ],
                     const SizedBox(height: 18),
                     FilledButton(
-                      onPressed: () async {
-                        if (!(formKey.currentState?.validate() ?? false)) return;
-                        final err = await ref
-                            .read(authControllerProvider.notifier)
-                            .resetPassword(
-                              email: resetEmail.text,
-                              phone: resetPhone.text,
-                              newPassword: newPass.text,
-                            );
-                        if (!ctx.mounted) return;
-                        if (err != null) {
-                          setSheetState(() => sheetError = err);
-                        } else {
-                          Navigator.of(ctx).pop();
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Password updated securely. You can now sign in.',
-                                ),
+                      onPressed: submitting
+                          ? null
+                          : () async {
+                              if (!(formKey.currentState?.validate() ?? false)) {
+                                return;
+                              }
+                              setSheetState(() {
+                                submitting = true;
+                                sheetError = null;
+                              });
+                              final err = await ref
+                                  .read(authControllerProvider.notifier)
+                                  .resetPassword(
+                                    email: resetEmail.text,
+                                    phone: resetPhone.text,
+                                    newPassword: newPass.text,
+                                  );
+                              if (!ctx.mounted) return;
+                              if (err != null) {
+                                setSheetState(() {
+                                  submitting = false;
+                                  sheetError = err;
+                                });
+                              } else {
+                                Navigator.of(ctx).pop();
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Password updated securely. You can now sign in.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                      child: submitting
+                          ? SizedBox(
+                              height: 18,
+                              width: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Theme.of(ctx).colorScheme.onPrimary,
                               ),
-                            );
-                          }
-                        }
-                      },
-                      child: const Text('Update Password'),
+                            )
+                          : const Text('Update Password'),
                     ),
                   ],
                 ),
@@ -195,13 +219,12 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
     final theme = Theme.of(context);
-    final strength = InputValidator.evaluatePasswordStrength(
-      _passwordController.text,
-    );
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -314,174 +337,198 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                 child: Card(
                   child: Padding(
                     padding: const EdgeInsets.all(20),
-                    child: Form(
-                      key: _formKey,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Text(
-                            _isRegister
-                                ? 'Create your encrypted travel vault'
-                                : 'Welcome back, explorer',
-                            style: theme.textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _isRegister
-                                ? 'Your notes and trip budgets stay secured inside hardware-backed device storage.'
-                                : 'Sign in to access your itineraries, expenses, and saved places.',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                          const SizedBox(height: 18),
-                          AnimatedSize(
-                            duration: const Duration(milliseconds: 260),
-                            curve: Curves.easeOutCubic,
-                            child: _isRegister
-                                ? Column(
-                                    children: <Widget>[
-                                      TextFormField(
-                                        key: const Key('auth_name_field'),
-                                        controller: _nameController,
-                                        textInputAction: TextInputAction.next,
-                                        autofillHints: const <String>[
-                                          AutofillHints.name,
-                                        ],
-                                        decoration: const InputDecoration(
-                                          labelText: 'Full Name',
-                                          hintText: 'Aarav Sharma',
-                                          prefixIcon: Icon(Icons.person_outline_rounded),
-                                        ),
-                                        validator: InputValidator.validateName,
-                                      ),
-                                      const SizedBox(height: 12),
-                                      TextFormField(
-                                        key: const Key('auth_phone_field'),
-                                        controller: _phoneController,
-                                        keyboardType: TextInputType.phone,
-                                        textInputAction: TextInputAction.next,
-                                        autofillHints: const <String>[
-                                          AutofillHints.telephoneNumber,
-                                        ],
-                                        decoration: const InputDecoration(
-                                          labelText: 'Phone Number',
-                                          hintText: '+91 98765 43210',
-                                          prefixIcon: Icon(Icons.phone_outlined),
-                                        ),
-                                        validator: InputValidator.validatePhone,
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                          TextFormField(
-                            key: const Key('auth_email_field'),
-                            controller: _emailController,
-                            keyboardType: TextInputType.emailAddress,
-                            textInputAction: TextInputAction.next,
-                            autofillHints: const <String>[AutofillHints.email],
-                            decoration: const InputDecoration(
-                              labelText: 'Email Address',
-                              hintText: 'you@example.com',
-                              prefixIcon: Icon(Icons.mail_outline_rounded),
+                    child: AutofillGroup(
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Text(
+                              _isRegister
+                                  ? 'Create your encrypted travel vault'
+                                  : 'Welcome back, explorer',
+                              style: theme.textTheme.titleLarge,
                             ),
-                            validator: InputValidator.validateEmail,
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            key: const Key('auth_password_field'),
-                            controller: _passwordController,
-                            obscureText: _obscurePassword,
-                            textInputAction: TextInputAction.done,
-                            onFieldSubmitted: (_) => _submit(),
-                            decoration: InputDecoration(
-                              labelText: 'Password',
-                              hintText: _isRegister
-                                  ? 'Min 10 chars with Aa, 1, @'
-                                  : 'Enter your password',
-                              prefixIcon: const Icon(Icons.lock_outline_rounded),
-                              suffixIcon: IconButton(
-                                tooltip: _obscurePassword
-                                    ? 'Show password'
-                                    : 'Hide password',
-                                onPressed: () => setState(
-                                  () => _obscurePassword = !_obscurePassword,
-                                ),
-                                icon: Icon(
-                                  _obscurePassword
-                                      ? Icons.visibility_outlined
-                                      : Icons.visibility_off_outlined,
-                                ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _isRegister
+                                  ? 'Your notes and trip budgets stay secured inside hardware-backed device storage.'
+                                  : 'Sign in to access your itineraries, expenses, and saved places.',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 18),
+                            AnimatedSize(
+                              duration: reduceMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 260),
+                              curve: Curves.easeOutCubic,
+                              child: _isRegister
+                                  ? Column(
+                                      children: <Widget>[
+                                        TextFormField(
+                                          key: const Key('auth_name_field'),
+                                          controller: _nameController,
+                                          textInputAction: TextInputAction.next,
+                                          autofillHints: const <String>[
+                                            AutofillHints.name,
+                                          ],
+                                          decoration: const InputDecoration(
+                                            labelText: 'Full Name',
+                                            hintText: 'Aarav Sharma',
+                                            prefixIcon:
+                                                Icon(Icons.person_outline_rounded),
+                                          ),
+                                          validator: InputValidator.validateName,
+                                        ),
+                                        const SizedBox(height: 12),
+                                        TextFormField(
+                                          key: const Key('auth_phone_field'),
+                                          controller: _phoneController,
+                                          keyboardType: TextInputType.phone,
+                                          textInputAction: TextInputAction.next,
+                                          autofillHints: const <String>[
+                                            AutofillHints.telephoneNumber,
+                                          ],
+                                          decoration: const InputDecoration(
+                                            labelText: 'Phone Number',
+                                            hintText: '+91 98765 43210',
+                                            prefixIcon: Icon(Icons.phone_outlined),
+                                          ),
+                                          validator: InputValidator.validatePhone,
+                                        ),
+                                        const SizedBox(height: 12),
+                                      ],
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                            TextFormField(
+                              key: const Key('auth_email_field'),
+                              controller: _emailController,
+                              keyboardType: TextInputType.emailAddress,
+                              textInputAction: TextInputAction.next,
+                              autofillHints: const <String>[AutofillHints.email],
+                              decoration: const InputDecoration(
+                                labelText: 'Email Address',
+                                hintText: 'you@example.com',
+                                prefixIcon: Icon(Icons.mail_outline_rounded),
                               ),
+                              validator: InputValidator.validateEmail,
                             ),
-                            validator: _isRegister
-                                ? InputValidator.validateStrongPassword
-                                : InputValidator.validateLoginPassword,
-                          ),
-                          if (_isRegister) ...<Widget>[
                             const SizedBox(height: 12),
-                            _PasswordStrengthBar(strength: strength),
-                          ] else ...<Widget>[
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: TextButton(
-                                onPressed: _showPasswordResetSheet,
-                                child: const Text('Forgot Password?'),
-                              ),
-                            ),
-                          ],
-                          if (authState.errorMessage != null) ...<Widget>[
-                            const SizedBox(height: 8),
-                            Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.error.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: theme.colorScheme.error.withValues(alpha: 0.35),
+                            TextFormField(
+                              key: const Key('auth_password_field'),
+                              controller: _passwordController,
+                              obscureText: _obscurePassword,
+                              textInputAction: TextInputAction.done,
+                              autofillHints: <String>[
+                                _isRegister
+                                    ? AutofillHints.newPassword
+                                    : AutofillHints.password,
+                              ],
+                              onFieldSubmitted: (_) => _submit(),
+                              decoration: InputDecoration(
+                                labelText: 'Password',
+                                hintText: _isRegister
+                                    ? 'Min 10 chars with Aa, 1, @'
+                                    : 'Enter your password',
+                                prefixIcon: const Icon(Icons.lock_outline_rounded),
+                                suffixIcon: IconButton(
+                                  tooltip: _obscurePassword
+                                      ? 'Show password'
+                                      : 'Hide password',
+                                  onPressed: () => setState(
+                                    () => _obscurePassword = !_obscurePassword,
+                                  ),
+                                  icon: Icon(
+                                    _obscurePassword
+                                        ? Icons.visibility_outlined
+                                        : Icons.visibility_off_outlined,
+                                  ),
                                 ),
                               ),
-                              child: Row(
-                                children: <Widget>[
-                                  Icon(
-                                    Icons.shield_outlined,
-                                    color: theme.colorScheme.error,
-                                    size: 18,
+                              validator: _isRegister
+                                  ? InputValidator.validateStrongPassword
+                                  : InputValidator.validateLoginPassword,
+                            ),
+                            if (_isRegister) ...<Widget>[
+                              const SizedBox(height: 12),
+                              ValueListenableBuilder<TextEditingValue>(
+                                valueListenable: _passwordController,
+                                builder: (_, value, _) {
+                                  final strength =
+                                      InputValidator.evaluatePasswordStrength(
+                                    value.text,
+                                  );
+                                  return _PasswordStrengthBar(strength: strength);
+                                },
+                              ),
+                            ] else ...<Widget>[
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: authState.isLoading
+                                      ? null
+                                      : _showPasswordResetSheet,
+                                  child: const Text('Forgot Password?'),
+                                ),
+                              ),
+                            ],
+                            if (authState.errorMessage != null) ...<Widget>[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.error
+                                      .withValues(alpha: 0.1),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: theme.colorScheme.error
+                                        .withValues(alpha: 0.35),
                                   ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      authState.errorMessage!,
-                                      style: TextStyle(
-                                        color: theme.colorScheme.error,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w500,
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.shield_outlined,
+                                      color: theme.colorScheme.error,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        authState.errorMessage!,
+                                        style: TextStyle(
+                                          color: theme.colorScheme.error,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
-                          const SizedBox(height: 18),
-                          ScaleBounceTap(
-                            onTap: authState.isLoading ? null : _submit,
-                            child: FilledButton(
+                            ],
+                            const SizedBox(height: 18),
+                            FilledButton(
                               key: const Key('auth_submit_button'),
                               onPressed: authState.isLoading ? null : _submit,
                               child: authState.isLoading
-                                  ? const SizedBox(
+                                  ? SizedBox(
                                       height: 20,
                                       width: 20,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2.2,
-                                        color: Colors.white,
+                                        color: theme.colorScheme.onPrimary,
                                       ),
                                     )
-                                  : Text(_isRegister ? 'Create Secure Account' : 'Sign In'),
+                                  : Text(
+                                      _isRegister
+                                          ? 'Create Secure Account'
+                                          : 'Sign In',
+                                    ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -490,15 +537,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
               const SizedBox(height: 16),
               StaggeredEntrance(
                 index: 3,
-                child: ScaleBounceTap(
-                  onTap: () => ref.read(authControllerProvider.notifier).signInDemo(),
-                  child: OutlinedButton.icon(
-                    key: const Key('auth_demo_button'),
-                    onPressed: () =>
-                        ref.read(authControllerProvider.notifier).signInDemo(),
-                    icon: const Icon(Icons.explore_outlined),
-                    label: const Text('Continue with Explorer Demo'),
-                  ),
+                child: OutlinedButton.icon(
+                  key: const Key('auth_demo_button'),
+                  onPressed: authState.isLoading
+                      ? null
+                      : () =>
+                          ref.read(authControllerProvider.notifier).signInDemo(),
+                  icon: const Icon(Icons.explore_outlined),
+                  label: const Text('Continue with Explorer Demo'),
                 ),
               ),
             ],
@@ -558,26 +604,41 @@ class _AuthModeTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(vertical: 11),
-        decoration: BoxDecoration(
-          color: selected ? theme.colorScheme.primary : Colors.transparent,
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
           borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontFamily: 'Ubuntu',
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: selected
-                ? theme.colorScheme.onPrimary
-                : theme.colorScheme.onSurfaceVariant,
+          child: AnimatedContainer(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+            decoration: BoxDecoration(
+              color: selected ? theme.colorScheme.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'Ubuntu',
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: selected
+                    ? theme.colorScheme.onPrimary
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
           ),
         ),
       ),
@@ -703,6 +764,7 @@ class PinLockOverlay extends ConsumerStatefulWidget {
 class _PinLockOverlayState extends ConsumerState<PinLockOverlay> {
   final _pinController = TextEditingController();
   String? _error;
+  bool _verifying = false;
 
   @override
   void dispose() {
@@ -711,12 +773,23 @@ class _PinLockOverlayState extends ConsumerState<PinLockOverlay> {
   }
 
   Future<void> _unlock() async {
-    final ok = await ref
+    if (_verifying) return;
+    setState(() {
+      _verifying = true;
+      _error = null;
+    });
+    final result = await ref
         .read(authControllerProvider.notifier)
         .unlockWithPin(_pinController.text);
-    if (!ok && mounted) {
-      setState(() => _error = 'Incorrect PIN. Please try again.');
+    if (!mounted) return;
+    if (!result.isValid) {
+      setState(() {
+        _verifying = false;
+        _error = result.errorMessage ?? 'Incorrect PIN. Please try again.';
+      });
       _pinController.clear();
+    } else {
+      setState(() => _verifying = false);
     }
   }
 
@@ -727,6 +800,7 @@ class _PinLockOverlayState extends ConsumerState<PinLockOverlay> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.all(24),
             child: Card(
               child: Padding(
@@ -766,8 +840,17 @@ class _PinLockOverlayState extends ConsumerState<PinLockOverlay> {
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
-                        onPressed: _unlock,
-                        child: const Text('Unlock Vault'),
+                        onPressed: _verifying ? null : _unlock,
+                        child: _verifying
+                            ? SizedBox(
+                                height: 18,
+                                width: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: theme.colorScheme.onPrimary,
+                                ),
+                              )
+                            : const Text('Unlock Vault'),
                       ),
                     ),
                     const SizedBox(height: 8),

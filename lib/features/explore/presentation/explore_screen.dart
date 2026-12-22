@@ -45,8 +45,8 @@ class _DestinationHighlight {
 
 /// Explore & Places Around screen (major upgrade of legacy Maps.java).
 ///
-/// Uses strictly URL-encoded, scheme-allowlisted deep links to Android Google Maps,
-/// iOS Apple Maps, and safe HTTPS fallback without crashing when no Maps app exists.
+/// Uses strictly URL-encoded, host- and scheme-allowlisted deep links to
+/// Android Google Maps, iOS Apple Maps, and verified HTTPS fallback.
 class ExploreScreen extends ConsumerStatefulWidget {
   const ExploreScreen({super.key});
 
@@ -172,7 +172,10 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       categoryPrefix: categoryPrefix,
     );
 
-    if (!SafeUriBuilder.isSafeLaunchUri(primaryUri)) return;
+    if (!SafeUriBuilder.isSafeLaunchUri(primaryUri) ||
+        !SafeUriBuilder.isSafeLaunchUri(fallbackUri)) {
+      return;
+    }
 
     var launched = false;
     try {
@@ -222,12 +225,15 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
+    final bottomClearance = MediaQuery.paddingOf(context).bottom + 116;
 
     return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 108),
+      padding: EdgeInsets.fromLTRB(18, 12, 18, bottomClearance),
       children: <Widget>[
         StaggeredEntrance(
           index: 0,
@@ -290,7 +296,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                             SizedBox(width: 4),
                             Flexible(
                               child: Text(
-                                'Safe Deep Links',
+                                'Verified Map Links',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -332,14 +338,17 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                         child: TextField(
                           key: const Key('explore_city_field'),
                           controller: _destinationController,
+                          textInputAction: TextInputAction.search,
                           style: const TextStyle(
                             color: AppColors.lightInk,
                             fontWeight: FontWeight.w600,
                           ),
                           onChanged: (v) {
-                            if (v.trim().isNotEmpty) {
-                              setState(() => _activeCity = v.trim());
-                            }
+                            setState(() {
+                              if (v.trim().isNotEmpty) {
+                                _activeCity = v.trim();
+                              }
+                            });
                           },
                           onSubmitted: (_) => _launchMaps(),
                           decoration: InputDecoration(
@@ -350,6 +359,21 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                               Icons.place_rounded,
                               color: AppColors.primaryTeal,
                             ),
+                            suffixIcon: _destinationController.text.isNotEmpty
+                                ? IconButton(
+                                    tooltip: 'Clear destination',
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: AppColors.lightMuted,
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        _destinationController.clear();
+                                      });
+                                    },
+                                  )
+                                : null,
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(14),
                               borderSide: BorderSide.none,
@@ -367,6 +391,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       ),
                       const SizedBox(width: 10),
                       ScaleBounceTap(
+                        semanticLabel: 'Open $_activeCity in Maps',
+                        excludeSemantics: true,
                         onTap: () => _launchMaps(),
                         child: Container(
                           height: 48,
@@ -400,7 +426,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         ),
         const SizedBox(height: 12),
         SizedBox(
-          height: 38,
+          height: 42,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: _quickCities.length,
@@ -433,20 +459,24 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
         Text('Nearby Essentials', style: theme.textTheme.titleMedium),
         const SizedBox(height: 10),
         GridView.builder(
+          padding: EdgeInsets.zero,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: _categories.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
             mainAxisSpacing: 10,
             crossAxisSpacing: 10,
-            childAspectRatio: 1.55,
+            mainAxisExtent: 112 * textScale,
           ),
           itemBuilder: (ctx, idx) {
             final item = _categories[idx];
             return StaggeredEntrance(
               index: idx + 1,
               child: ScaleBounceTap(
+                semanticLabel:
+                    'Search ${item.label} in $_activeCity, opens external Maps',
+                excludeSemantics: true,
                 onTap: () => _launchMaps(categoryPrefix: item.queryPrefix),
                 child: Card(
                   child: Padding(
@@ -515,30 +545,40 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: <Widget>[
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '${guide.city}, ${guide.country}',
-                              style: TextStyle(
-                                fontFamily: 'Ubuntu',
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: accent,
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${guide.city}, ${guide.country}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: 'Ubuntu',
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: accent,
+                                ),
                               ),
                             ),
                           ),
-                          const Spacer(),
-                          Text(
-                            guide.coordinates,
-                            style: theme.textTheme.labelSmall,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              guide.coordinates,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: theme.textTheme.labelSmall,
+                            ),
                           ),
                         ],
                       ),

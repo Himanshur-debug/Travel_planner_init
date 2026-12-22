@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,7 +22,7 @@ class SettingsScreen extends ConsumerWidget {
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => AlertDialog.adaptive(
         title: const Text('Enable Vault PIN Lock'),
         content: Form(
           key: formKey,
@@ -61,13 +62,15 @@ class SettingsScreen extends ConsumerWidget {
                   .enablePinLock(pinController.text);
               if (ctx.mounted) {
                 Navigator.of(ctx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      err ?? 'Vault PIN Lock enabled securely.',
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        err ?? 'Vault PIN Lock enabled securely.',
+                      ),
                     ),
-                  ),
-                );
+                  );
+                }
               }
             },
             child: const Text('Save PIN'),
@@ -76,6 +79,147 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     pinController.dispose();
+  }
+
+  Future<void> _showPinDisableDialog(BuildContext context, WidgetRef ref) async {
+    final pinController = TextEditingController();
+    String? errorText;
+    var verifying = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog.adaptive(
+          title: const Text('Verify Current PIN'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text(
+                'Enter your current Vault PIN to disable PIN protection.',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: pinController,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                decoration: InputDecoration(
+                  labelText: 'Current PIN',
+                  errorText: errorText,
+                  counterText: '',
+                  prefixIcon: const Icon(Icons.lock_open_rounded),
+                ),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: verifying ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: verifying
+                  ? null
+                  : () async {
+                      setDialogState(() {
+                        verifying = true;
+                        errorText = null;
+                      });
+                      final result = await ref
+                          .read(authControllerProvider.notifier)
+                          .disablePinLockWithVerification(pinController.text);
+                      if (!ctx.mounted) return;
+                      if (result.isValid) {
+                        Navigator.of(ctx).pop();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Vault PIN Lock disabled.'),
+                            ),
+                          );
+                        }
+                      } else {
+                        setDialogState(() {
+                          verifying = false;
+                          errorText =
+                              result.errorMessage ?? 'Incorrect PIN.';
+                        });
+                        pinController.clear();
+                      }
+                    },
+              child: const Text('Disable PIN'),
+            ),
+          ],
+        ),
+      ),
+    );
+    pinController.dispose();
+  }
+
+  Future<void> _confirmRestoreSampleData(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog.adaptive(
+        title: const Text('Restore Sample Trip Data?'),
+        content: const Text(
+          'This will replace your current travel notes and expenses for this account with the starter Kyoto, Goa, and Alps sample entries.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Restore Sample',
+              style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await ref.read(notesControllerProvider.notifier).resetDemoNotes();
+    await ref.read(expensesControllerProvider.notifier).resetDemoExpenses();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sample travel data restored.')),
+      );
+    }
+  }
+
+  Future<void> _confirmSignOut(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog.adaptive(
+        title: const Text('Sign Out of TravelGO?'),
+        content: const Text(
+          'Your active session will be cleared securely. Your encrypted travel notes and expenses remain safely stored for when you sign back in.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Sign Out',
+              style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ref.read(authControllerProvider.notifier).logout();
+    }
   }
 
   Future<void> _showExportSummary(BuildContext context, WidgetRef ref) async {
@@ -146,12 +290,14 @@ class SettingsScreen extends ConsumerWidget {
     final settings = ref.watch(settingsControllerProvider);
     final user = authState.user;
     final theme = Theme.of(context);
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final bottomClearance = MediaQuery.paddingOf(context).bottom + 116;
 
     return ListView(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 108),
+      padding: EdgeInsets.fromLTRB(18, 12, 18, bottomClearance),
       children: <Widget>[
         StaggeredEntrance(
           index: 0,
@@ -193,18 +339,21 @@ class SettingsScreen extends ConsumerWidget {
                           style: TextStyle(
                             fontFamily: 'Ubuntu',
                             fontSize: 13,
-                            color: Colors.white.withValues(alpha: 0.85),
+                            color: Colors.white.withValues(alpha: 0.88),
                           ),
                         ),
                         const SizedBox(height: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
+                            horizontal: 10,
+                            vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.amberSand.withValues(alpha: 0.22),
+                            color: const Color(0xFF04262B).withValues(alpha: 0.65),
                             borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: AppColors.amberSand.withValues(alpha: 0.65),
+                            ),
                           ),
                           child: Text(
                             user?.isDemo == true
@@ -212,9 +361,9 @@ class SettingsScreen extends ConsumerWidget {
                                 : 'Verified Encrypted Vault',
                             style: const TextStyle(
                               fontFamily: 'Ubuntu',
-                              fontSize: 11,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w700,
-                              color: AppColors.amberSand,
+                              color: Color(0xFFFFE4A8),
                             ),
                           ),
                         ),
@@ -257,10 +406,10 @@ class SettingsScreen extends ConsumerWidget {
                     label: 'PBKDF2-HMAC-SHA256 Auth (100k rounds)',
                   ),
                   const _SecurityPostureRow(
-                    label: 'Android Keystore / iOS Keychain Vault',
+                    label: 'Per-User Keystore / Keychain Vault Isolation',
                   ),
                   const _SecurityPostureRow(
-                    label: 'Zero-Eval Safe Math Parser (No JS Eval)',
+                    label: 'Protected Safe Math Parser (No JS Eval)',
                   ),
                   const _SecurityPostureRow(
                     label: 'HTTPS-Only Policy & Cloud Backup Disabled',
@@ -280,18 +429,18 @@ class SettingsScreen extends ConsumerWidget {
                       if (enabled) {
                         await _showPinSetupDialog(context, ref);
                       } else {
-                        await ref
-                            .read(authControllerProvider.notifier)
-                            .disablePinLock();
+                        await _showPinDisableDialog(context, ref);
                       }
                     },
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    secondary: const Icon(Icons.screenshot_monitor_outlined),
-                    title: const Text('Privacy Shield (FLAG_SECURE)'),
-                    subtitle: const Text(
-                      'Block screenshots & recent-app previews on Android',
+                    secondary: const Icon(Icons.privacy_tip_outlined),
+                    title: const Text('Privacy Shield'),
+                    subtitle: Text(
+                      isAndroid
+                          ? 'Block screenshots and hide content in recent apps'
+                          : 'Hide sensitive travel data when switching apps',
                     ),
                     value: settings.privacyShieldEnabled,
                     onChanged: (enabled) => ref
@@ -316,30 +465,33 @@ class SettingsScreen extends ConsumerWidget {
                   const SizedBox(height: 12),
                   Text('Appearance', style: theme.textTheme.labelMedium),
                   const SizedBox(height: 8),
-                  SegmentedButton<ThemeMode>(
-                    segments: const <ButtonSegment<ThemeMode>>[
-                      ButtonSegment<ThemeMode>(
-                        value: ThemeMode.light,
-                        icon: Icon(Icons.light_mode_outlined, size: 17),
-                        label: Text('Light'),
-                      ),
-                      ButtonSegment<ThemeMode>(
-                        value: ThemeMode.dark,
-                        icon: Icon(Icons.dark_mode_outlined, size: 17),
-                        label: Text('Dark'),
-                      ),
-                      ButtonSegment<ThemeMode>(
-                        value: ThemeMode.system,
-                        icon: Icon(Icons.brightness_auto_outlined, size: 17),
-                        label: Text('Auto'),
-                      ),
-                    ],
-                    selected: <ThemeMode>{settings.themeMode},
-                    onSelectionChanged: (selection) {
-                      ref
-                          .read(settingsControllerProvider.notifier)
-                          .setThemeMode(selection.first);
-                    },
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<ThemeMode>(
+                      segments: const <ButtonSegment<ThemeMode>>[
+                        ButtonSegment<ThemeMode>(
+                          value: ThemeMode.light,
+                          icon: Icon(Icons.light_mode_outlined, size: 17),
+                          label: Text('Light'),
+                        ),
+                        ButtonSegment<ThemeMode>(
+                          value: ThemeMode.dark,
+                          icon: Icon(Icons.dark_mode_outlined, size: 17),
+                          label: Text('Dark'),
+                        ),
+                        ButtonSegment<ThemeMode>(
+                          value: ThemeMode.system,
+                          icon: Icon(Icons.brightness_auto_outlined, size: 17),
+                          label: Text('Auto'),
+                        ),
+                      ],
+                      selected: <ThemeMode>{settings.themeMode},
+                      onSelectionChanged: (selection) {
+                        ref
+                            .read(settingsControllerProvider.notifier)
+                            .setThemeMode(selection.first);
+                      },
+                    ),
                   ),
                   const SizedBox(height: 16),
                   Text('Preferred Currency', style: theme.textTheme.labelMedium),
@@ -390,21 +542,7 @@ class SettingsScreen extends ConsumerWidget {
                   title: const Text('Restore Sample Trip Data'),
                   subtitle: const Text('Reset starter Kyoto, Goa & Alps entries'),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () async {
-                    await ref
-                        .read(notesControllerProvider.notifier)
-                        .resetDemoNotes();
-                    await ref
-                        .read(expensesControllerProvider.notifier)
-                        .resetDemoExpenses();
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Sample travel data restored.'),
-                        ),
-                      );
-                    }
-                  },
+                  onTap: () => _confirmRestoreSampleData(context, ref),
                 ),
                 const Divider(height: 1),
                 ListTile(
@@ -420,8 +558,7 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                   ),
                   subtitle: const Text('Clears active session securely'),
-                  onTap: () =>
-                      ref.read(authControllerProvider.notifier).logout(),
+                  onTap: () => _confirmSignOut(context, ref),
                 ),
               ],
             ),

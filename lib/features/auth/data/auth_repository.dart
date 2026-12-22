@@ -22,8 +22,20 @@ class AuthResult {
   final String? errorMessage;
 }
 
+/// Result returned by Vault PIN verification (supports lockout reporting).
+class PinVerifyResult {
+  const PinVerifyResult.success()
+      : isValid = true,
+        errorMessage = null;
+
+  const PinVerifyResult.failure(this.errorMessage) : isValid = false;
+
+  final bool isValid;
+  final String? errorMessage;
+}
+
 /// Encrypted local authentication repository backed by PBKDF2-HMAC-SHA256
-/// and hardware-backed Keystore/Keychain storage.
+/// (offloaded to a background isolate) and hardware-backed Keystore/Keychain.
 class AuthRepository {
   AuthRepository({
     required SecureKeyValueStore vault,
@@ -31,23 +43,29 @@ class AuthRepository {
     AuthRateLimiter? rateLimiter,
   })  : _vault = vault,
         _hasher = hasher ?? const PasswordHasher(),
-        _rateLimiter = rateLimiter ?? AuthRateLimiter();
+        _rateLimiter = rateLimiter ?? AuthRateLimiter(vault: vault);
 
   static const String _usersKey = 'travelgo_v2_accounts';
   static const String _sessionKey = 'travelgo_v2_active_session';
-  static const String _pinHashKey = 'travelgo_v2_app_pin_hash';
+
+  static String _pinHashKeyFor(String userId) => 'travelgo_v2_pin_$userId';
 
   final SecureKeyValueStore _vault;
   final PasswordHasher _hasher;
   final AuthRateLimiter _rateLimiter;
 
   Future<UserProfile?> restoreSession() async {
+    await _rateLimiter.hydrate();
     final raw = await _vault.read(_sessionKey);
     if (raw == null || raw.isEmpty) return null;
     try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        await _vault.delete(_sessionKey);
+        return null;
+      }
       return UserProfile.fromJson(decoded);
-    } on FormatException {
+    } catch (_) {
       await _vault.delete(_sessionKey);
       return null;
     }
@@ -59,6 +77,8 @@ class AuthRepository {
     required String phone,
     required String password,
   }) async {
+    await _rateLimiter.hydrate();
+
     final nameErr = InputValidator.validateName(name);
     if (nameErr != null) return AuthResult.failure(nameErr);
 
@@ -90,7 +110,7 @@ class AuthRepository {
       createdAt: DateTime.now().toUtc(),
     );
 
-    final passwordHash = _hasher.hash(password);
+    final passwordHash = await _hasher.hashAsync(password);
     accounts[normalizedEmail] = <String, dynamic>{
       'profile': user.toJson(),
       'passwordHash': passwordHash,
@@ -105,6 +125,8 @@ class AuthRepository {
     required String email,
     required String password,
   }) async {
+    await _rateLimiter.hydrate();
+
     final emailErr = InputValidator.validateEmail(email);
     if (emailErr != null) return AuthResult.failure(emailErr);
 
@@ -112,7 +134,8 @@ class AuthRepository {
     if (passErr != null) return AuthResult.failure(passErr);
 
     final normalizedEmail = email.trim().toLowerCase();
-    final remainingLock = _rateLimiter.remainingLockout(normalizedEmail);
+    final loginRateKey = 'login:$normalizedEmail';
+    final remainingLock = _rateLimiter.remainingLockout(loginRateKey);
     if (remainingLock != null) {
       return AuthResult.failure(
         'Too many failed attempts. Try again in ${remainingLock.inSeconds}s.',
@@ -127,14 +150,21 @@ class AuthRepository {
         'Invalid email or password. Please verify your credentials.';
 
     if (record == null) {
-      _rateLimiter.recordFailure(normalizedEmail);
+      // Equalize timing by performing a full PBKDF2 verification against a dummy hash.
+      await _hasher.verifyAsync(password, _hasher.createTimingDummyHash());
+      final lockout = await _rateLimiter.recordFailurePersisted(loginRateKey);
+      if (lockout != null) {
+        return AuthResult.failure(
+          'Too many failed attempts. Try again in ${lockout.inSeconds}s.',
+        );
+      }
       return const AuthResult.failure(genericFailure);
     }
 
     final storedHash = record['passwordHash'] as String? ?? '';
-    final valid = _hasher.verify(password, storedHash);
+    final valid = await _hasher.verifyAsync(password, storedHash);
     if (!valid) {
-      final lockout = _rateLimiter.recordFailure(normalizedEmail);
+      final lockout = await _rateLimiter.recordFailurePersisted(loginRateKey);
       if (lockout != null) {
         return AuthResult.failure(
           'Too many failed attempts. Account temporarily locked for ${lockout.inSeconds}s.',
@@ -143,9 +173,14 @@ class AuthRepository {
       return const AuthResult.failure(genericFailure);
     }
 
-    _rateLimiter.recordSuccess(normalizedEmail);
-    final profileMap = record['profile'] as Map<String, dynamic>;
-    final user = UserProfile.fromJson(profileMap);
+    await _rateLimiter.recordSuccessPersisted(loginRateKey);
+    final rawProfile = record['profile'];
+    if (rawProfile is! Map) {
+      return const AuthResult.failure(genericFailure);
+    }
+    final user = UserProfile.fromJson(
+      Map<String, dynamic>.from(rawProfile),
+    );
     await _vault.write(_sessionKey, user.toJsonString());
     return AuthResult.success(user);
   }
@@ -155,6 +190,8 @@ class AuthRepository {
     required String phone,
     required String newPassword,
   }) async {
+    await _rateLimiter.hydrate();
+
     final emailErr = InputValidator.validateEmail(email);
     if (emailErr != null) return AuthResult.failure(emailErr);
 
@@ -165,16 +202,31 @@ class AuthRepository {
     if (passErr != null) return AuthResult.failure(passErr);
 
     final normalizedEmail = email.trim().toLowerCase();
-    final accounts = await _loadAccounts();
-    final record = accounts[normalizedEmail];
-    if (record == null) {
-      return const AuthResult.failure(
-        'Verification details did not match an account on this device.',
+    final resetRateKey = 'reset:$normalizedEmail';
+    final remainingLock = _rateLimiter.remainingLockout(resetRateKey);
+    if (remainingLock != null) {
+      return AuthResult.failure(
+        'Too many recovery attempts. Try again in ${remainingLock.inSeconds}s.',
       );
     }
 
+    const genericMismatch =
+        'Verification details did not match an account on this device.';
+
+    final accounts = await _loadAccounts();
+    final record = accounts[normalizedEmail];
+    if (record == null || record['profile'] is! Map) {
+      final lockout = await _rateLimiter.recordFailurePersisted(resetRateKey);
+      if (lockout != null) {
+        return AuthResult.failure(
+          'Too many recovery attempts. Try again in ${lockout.inSeconds}s.',
+        );
+      }
+      return const AuthResult.failure(genericMismatch);
+    }
+
     final profile = UserProfile.fromJson(
-      record['profile'] as Map<String, dynamic>,
+      Map<String, dynamic>.from(record['profile'] as Map<dynamic, dynamic>),
     );
     final storedDigits = profile.phone.replaceAll(RegExp(r'[^0-9]'), '');
     final suppliedDigits = phone.replaceAll(RegExp(r'[^0-9]'), '');
@@ -182,15 +234,19 @@ class AuthRepository {
       utf8.encode(storedDigits),
       utf8.encode(suppliedDigits),
     )) {
-      return const AuthResult.failure(
-        'Verification details did not match an account on this device.',
-      );
+      final lockout = await _rateLimiter.recordFailurePersisted(resetRateKey);
+      if (lockout != null) {
+        return AuthResult.failure(
+          'Too many recovery attempts. Try again in ${lockout.inSeconds}s.',
+        );
+      }
+      return const AuthResult.failure(genericMismatch);
     }
 
-    record['passwordHash'] = _hasher.hash(newPassword);
+    record['passwordHash'] = await _hasher.hashAsync(newPassword);
     accounts[normalizedEmail] = record;
     await _saveAccounts(accounts);
-    _rateLimiter.recordSuccess(normalizedEmail);
+    await _rateLimiter.recordSuccessPersisted(resetRateKey);
     return AuthResult.success(profile);
   }
 
@@ -211,41 +267,83 @@ class AuthRepository {
     await _vault.delete(_sessionKey);
   }
 
-  Future<bool> hasAppPin() async {
-    final hash = await _vault.read(_pinHashKey);
+  Future<bool> hasAppPin(String userId) async {
+    if (userId.isEmpty) return false;
+    final hash = await _vault.read(_pinHashKeyFor(userId));
     return hash != null && hash.isNotEmpty;
   }
 
-  Future<String?> setAppPin(String pin) async {
+  Future<String?> setAppPin(String userId, String pin) async {
+    if (userId.isEmpty) return 'No active account.';
     final err = InputValidator.validatePin(pin);
     if (err != null) return err;
-    final hashed = _hasher.hash(pin.trim());
-    await _vault.write(_pinHashKey, hashed);
+    final hashed = await _hasher.hashAsync(pin.trim());
+    await _vault.write(_pinHashKeyFor(userId), hashed);
+    await _rateLimiter.recordSuccessPersisted('pin:$userId');
     return null;
   }
 
-  Future<bool> verifyAppPin(String pin) async {
-    final storedHash = await _vault.read(_pinHashKey);
-    if (storedHash == null || storedHash.isEmpty) return true;
-    return _hasher.verify(pin.trim(), storedHash);
+  /// Verifies a user's Vault PIN with rate limiting and fail-closed semantics.
+  Future<PinVerifyResult> verifyAppPin(String userId, String pin) async {
+    await _rateLimiter.hydrate();
+    if (userId.isEmpty) {
+      return const PinVerifyResult.failure('Unable to verify PIN.');
+    }
+
+    final pinRateKey = 'pin:$userId';
+    final remainingLock = _rateLimiter.remainingLockout(pinRateKey);
+    if (remainingLock != null) {
+      return PinVerifyResult.failure(
+        'Too many incorrect PIN attempts. Try again in ${remainingLock.inSeconds}s.',
+      );
+    }
+
+    final storedHash = await _vault.read(_pinHashKeyFor(userId));
+    // Fail closed if PIN hash is missing or unreadable.
+    if (storedHash == null || storedHash.isEmpty) {
+      return const PinVerifyResult.failure(
+        'Vault PIN could not be verified. Please sign in again.',
+      );
+    }
+
+    final valid = await _hasher.verifyAsync(pin.trim(), storedHash);
+    if (!valid) {
+      final lockout = await _rateLimiter.recordFailurePersisted(pinRateKey);
+      if (lockout != null) {
+        return PinVerifyResult.failure(
+          'Too many incorrect PIN attempts. Locked for ${lockout.inSeconds}s.',
+        );
+      }
+      return const PinVerifyResult.failure('Incorrect PIN. Please try again.');
+    }
+
+    await _rateLimiter.recordSuccessPersisted(pinRateKey);
+    return const PinVerifyResult.success();
   }
 
-  Future<void> clearAppPin() async {
-    await _vault.delete(_pinHashKey);
+  Future<void> clearAppPin(String userId) async {
+    if (userId.isEmpty) return;
+    await _vault.delete(_pinHashKeyFor(userId));
+    await _rateLimiter.recordSuccessPersisted('pin:$userId');
   }
 
   Future<Map<String, Map<String, dynamic>>> _loadAccounts() async {
     final raw = await _vault.read(_usersKey);
     if (raw == null || raw.isEmpty) return <String, Map<String, dynamic>>{};
     try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      return decoded.map(
-        (key, value) => MapEntry<String, Map<String, dynamic>>(
-          key,
-          Map<String, dynamic>.from(value as Map<dynamic, dynamic>),
-        ),
-      );
-    } on FormatException {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        return <String, Map<String, dynamic>>{};
+      }
+      final result = <String, Map<String, dynamic>>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is Map) {
+          result[entry.key] =
+              Map<String, dynamic>.from(entry.value as Map<dynamic, dynamic>);
+        }
+      }
+      return result;
+    } catch (_) {
       return <String, Map<String, dynamic>>{};
     }
   }
