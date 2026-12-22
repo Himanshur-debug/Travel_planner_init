@@ -1,0 +1,51 @@
+name: travel_go
+description: "TravelGO - Secure, cross-platform travel planner, trip notes, budget tracker, and nearby discovery app."
+publish_to: 'none'
+version: 2.0.0+2
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  material_ui: ^1.14.0
+  flutter_riverpod: ^2.6.1
+  flutter_secure_storage: ^9.2.4
+  shared_preferences: ^2.5.2
+  crypto: ^3.0.6
+  intl: ^0.20.2
+  url_launcher: ^6.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+
+  fonts:
+    - family: Ubuntu
+      fonts:
+        - asset: assets/fonts/ubuntu_light.ttf
+          weight: 300
+        - asset: assets/fonts/ubuntu_light_italic.ttf
+          weight: 300
+          style: italic
+        - asset: assets/fonts/ubuntu.ttf
+          weight: 400
+        - asset: assets/fonts/ubuntu_italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/ubuntu_medium.ttf
+          weight: 500
+        - asset: assets/fonts/ubuntu_medium_italic.ttf
+          weight: 500
+          style: italic
+        - asset: assets/fonts/ubuntu_bold.ttf
+          weight: 700
+        - asset: assets/fonts/ubuntu_bold_italic.ttf
+          weight: 700
+          style: italic
